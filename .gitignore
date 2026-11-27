@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+raw_videos/
+traffic_dataset_v2/
+annotated_stream.mp4
+test_avc1.mp4
+test_H264.mp4
+test_VP80.webm
+test_VP90.webm
+test_X264.mp4
+*.log
+.DS_Store

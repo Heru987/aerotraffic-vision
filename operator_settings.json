@@ -1,0 +1,12 @@
+{
+  "source": "test_traffic.mp4 (47 Detik / 1.192 Frame)",
+  "model": "yolov8n.pt + ByteTrack (COCO Active)",
+  "line_y": 380,
+  "segment_m": 100,
+  "traversal_sec": 5.0,
+  "good_threshold_gs": 35.0,
+  "danger_threshold_gs": 75.0,
+  "command": "RUNNING",
+  "playhead_sec": 24,
+  "timestamp": "2026-11-27 16:55:54"
+}

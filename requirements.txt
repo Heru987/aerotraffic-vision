@@ -1,0 +1,9 @@
+ultralytics>=8.0.0
+opencv-python-headless>=4.8.0
+numpy>=1.23.0
+pandas>=2.0.0
+streamlit>=1.25.0
+altair>=5.0.0
+pillow>=10.0.0,<13.0.0
+imageio-ffmpeg>=0.4.9
+lapx>=0.5.5
