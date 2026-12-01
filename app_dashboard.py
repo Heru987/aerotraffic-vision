@@ -265,6 +265,8 @@ if "live_anchor_sec" not in st.session_state:
     st.session_state.live_anchor_sec = 0
 if "video_seek_nonce" not in st.session_state:
     st.session_state.video_seek_nonce = 1
+if "last_cmd" not in st.session_state:
+    st.session_state.last_cmd = "INIT"
 if "custom_state" not in st.session_state:
     st.session_state.custom_state = None
 if "custom_video_path" not in st.session_state:
@@ -560,26 +562,23 @@ if st.session_state.playhead_sec is None:
 
 
 def apply_playback_command(cmd: str) -> None:
-    """Mengubah mode pemutaran real-time dan memicu sinkronisasi video player."""
+    """Mengubah mode pemutaran real-time dan mengirim perintah ke Master-Clock Video."""
     st.session_state.manual_reset = False
     if cmd == "RUNNING":
-        if int(st.session_state.playhead_sec) >= max_video_sec:
-            st.session_state.playhead_sec = 0
         st.session_state.engine_status = "RUNNING"
-        st.session_state.live_anchor_sec = int(st.session_state.playhead_sec)
-        st.session_state.live_anchor_ts = time.time()
+        st.session_state.last_cmd = "RUNNING"
     elif cmd == "PAUSED":
         st.session_state.engine_status = "PAUSED"
-        st.session_state.live_anchor_sec = int(st.session_state.playhead_sec)
+        st.session_state.last_cmd = "PAUSED"
     elif cmd == "COMPLETED":
         st.session_state.engine_status = "COMPLETED"
         st.session_state.playhead_sec = max_video_sec
-        st.session_state.live_anchor_sec = max_video_sec
+        st.session_state.last_cmd = "COMPLETED"
     elif cmd == "RESET":
         st.session_state.engine_status = "RESET"
         st.session_state.manual_reset = True
         st.session_state.playhead_sec = 0
-        st.session_state.live_anchor_sec = 0
+        st.session_state.last_cmd = "RESET"
     st.session_state.video_seek_nonce += 1
 
 
@@ -607,12 +606,16 @@ with st.sidebar:
         prev_scrub = st.session_state.get("_last_scrub_val", shown_scrub_default)
         if scrub_val != prev_scrub:
             st.session_state.playhead_sec = scrub_val
-            st.session_state.live_anchor_sec = scrub_val
-            st.session_state.live_anchor_ts = time.time()
+            st.session_state.last_cmd = "SCRUB"
             st.session_state.video_seek_nonce += 1
         st.session_state._last_scrub_val = scrub_val
 
-    slot_sidebar_badge = st.empty()
+    sb_badge_init = (
+        f"<div id='aero-sb-badge'><div class='metric-badge badge-green' style='width:100%; text-align:center;'>● LIVE SYNC: 00:{min(int(st.session_state.playhead_sec), max_video_sec):02d} / 00:{max_video_sec:02d}</div></div>"
+        if st.session_state.engine_status == "RUNNING"
+        else f"<div id='aero-sb-badge'><div class='metric-badge badge-blue' style='width:100%; text-align:center;'>✓ OBSERVASI: 00:{min(int(st.session_state.playhead_sec), max_video_sec):02d}</div></div>"
+    )
+    st.markdown(sb_badge_init, unsafe_allow_html=True)
 
     st.divider()
     st.markdown(
@@ -700,12 +703,137 @@ STATUS_META = {
     "BAHAYA": ("🔴 STATUS EMISI: BAHAYA / TINGGI", "badge-red", "#f87171"),
 }
 
-# Slot dinamis yang diperbarui fragment setiap 1 detik TANPA mereset pemutar video
-slot_header_kpi = st.empty()
+# ==========================================
+# RENDER LAYOUT DENGAN HOOK ID UNTUK MASTER-CLOCK VIDEO SYNC
+# ==========================================
+init_sec = 0 if st.session_state.manual_reset else min(int(st.session_state.playhead_sec), max_video_sec)
+m0 = compute_snapshot_metrics(init_sec)
+st_txt0, st_cls0, st_hex0 = STATUS_META.get(m0["curr_status"], STATUS_META["BAIK"])
+fps0 = 0.0 if (is_camera_failed or st.session_state.engine_status == "PAUSED") else raw_state.get("processing_fps", 16.9)
+cam_label0 = "FAILED / DISCONNECTED" if is_camera_failed else raw_state.get("camera_status", "ONLINE / STREAMING")
+cam_badge0 = "badge-red" if is_camera_failed else "badge-green"
+cam_icon0 = "🔴" if is_camera_failed else "🟢"
+cam_sub0 = "Uji Penanganan Gagal Aktif" if is_camera_failed else "Frame Capture Stabil"
+
+st.markdown(
+    f"""
+<div class='header-box'>
+    <div style='display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem;'>
+        <div>
+            <div class='title-text'>AeroTraffic-Vision Command Center</div>
+            <div class='subtitle-text'>Sistem Cerdas Pemantauan Lalu Lintas Multi-Kelas & Fluktuasi Emisi CO₂ Real-Time (YOLOv8 + ByteTrack)</div>
+        </div>
+        <div style='display:flex; gap:0.5rem; flex-wrap:wrap;'>
+            <span id='aero-obs-badge' class='metric-badge badge-blue'>🎥 CAM-01: OBSERVASI 00:{init_sec:02d} / 00:{max_video_sec:02d}</span>
+            <span class='metric-badge badge-purple'>⚙️ VIDEO-SYNCED REAL-TIME</span>
+            <span id='aero-status-badge' class='metric-badge {st_cls0}'>{st_txt0}</span>
+        </div>
+    </div>
+</div>
+""",
+    unsafe_allow_html=True,
+)
+
+q_col1, q_col2, q_col3, q_col4 = st.columns(4)
+with q_col1:
+    st.markdown(
+        f"""
+    <div class='metric-card'>
+        <div class='metric-title'>Status Kamera Observasi</div>
+        <div style='font-size:1.25rem; font-weight:700; color:#f8fafc;'>{cam_icon0} {cam_label0}</div>
+        <div class='metric-badge {cam_badge0}'>{cam_sub0}</div>
+    </div>
+    """,
+        unsafe_allow_html=True,
+    )
+with q_col2:
+    st.markdown(
+        f"""
+    <div class='metric-card'>
+        <div class='metric-title'>Processing Speed (AI Worker)</div>
+        <div class='metric-val' id='aero-q-fps'>{fps0} <span style='font-size:1rem; color:#94a3b8;'>FPS</span></div>
+        <div class='metric-badge badge-blue'>Real-Time Edge Inference</div>
+    </div>
+    """,
+        unsafe_allow_html=True,
+    )
+with q_col3:
+    st.markdown(
+        """
+    <div class='metric-card'>
+        <div class='metric-title'>Display / Interface Latency</div>
+        <div class='metric-val'>42 <span style='font-size:1rem; color:#94a3b8;'>ms</span></div>
+        <div class='metric-badge badge-purple'>Zero UI Freeze (Master-Clock)</div>
+    </div>
+    """,
+        unsafe_allow_html=True,
+    )
+with q_col4:
+    active_model_name = raw_state.get("active_model", "yolov8n.pt")
+    st.markdown(
+        f"""
+    <div class='metric-card'>
+        <div class='metric-title'>Model Weights Aktif</div>
+        <div class='metric-val' style='font-size:1.25rem;'>{active_model_name}</div>
+        <div class='metric-badge badge-amber'>YOLOv8 + ByteTrack (3 Kelas)</div>
+    </div>
+    """,
+        unsafe_allow_html=True,
+    )
+
+st.write("")
+st.markdown("<div id='aero-alert-slot'></div>", unsafe_allow_html=True)
+
+kpi1, kpi2, kpi3, kpi4 = st.columns(4)
+with kpi1:
+    st.markdown(
+        f"""
+    <div class='metric-card'>
+        <div class='metric-title'>🚗 Total Kendaraan Terhitung</div>
+        <div class='metric-val' id='aero-kpi-total-val'>{m0['total_vehicles']} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
+        <div id='aero-kpi-total-sub' style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>s/d Detik <b>00:{init_sec:02d}</b> ({raw_state.get('total_frames', 1192)} Frame Total)</div>
+    </div>
+    """,
+        unsafe_allow_html=True,
+    )
+with kpi2:
+    st.markdown(
+        f"""
+    <div class='metric-card'>
+        <div class='metric-title'>⬇️ Arus Masuk (Inflow / B→A)</div>
+        <div class='metric-val' id='aero-kpi-in-val' style='color:#38bdf8;'>{m0['total_in']} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
+        <div id='aero-kpi-in-sub' style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>Proporsi: <b>{(m0['total_in'] / max(1, m0['total_vehicles']) * 100):.1f}%</b> dari arus terhitung</div>
+    </div>
+    """,
+        unsafe_allow_html=True,
+    )
+with kpi3:
+    st.markdown(
+        f"""
+    <div class='metric-card'>
+        <div class='metric-title'>⬆️ Arus Keluar (Outflow / A→B)</div>
+        <div class='metric-val' id='aero-kpi-out-val' style='color:#818cf8;'>{m0['total_out']} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
+        <div id='aero-kpi-out-sub' style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>Proporsi: <b>{(m0['total_out'] / max(1, m0['total_vehicles']) * 100):.1f}%</b> dari arus terhitung</div>
+    </div>
+    """,
+        unsafe_allow_html=True,
+    )
+with kpi4:
+    st.markdown(
+        f"""
+    <div class='metric-card' id='aero-kpi-co2-card' style='border-color:{st_hex0}55;'>
+        <div class='metric-title'>🌱 Laju & Jejak Karbon (CO₂)</div>
+        <div class='metric-val' id='aero-kpi-co2-val' style='color:{st_hex0};'>{m0['curr_rate_gs']:.1f} <span style='font-size:0.95rem; color:#94a3b8;'>g/detik</span></div>
+        <div id='aero-kpi-co2-sub' style='color:#cbd5e1; font-size:0.78rem; margin-top:0.25rem;'>Akumulasi: <b>{m0['co2_g']:,.0f} g</b> ({m0['co2_kg']:.2f} kg) &bull; <b>{m0['curr_status']}</b></div>
+    </div>
+    """,
+        unsafe_allow_html=True,
+    )
+st.write("")
 
 col_video, col_summary = st.columns([1.08, 1.07])
 
-# ----------------- PANEL 2: VIDEO (STATIS AGAR TIDAK TER-RESET TIAP DETIK) -----------------
+# ----------------- PANEL 2: VIDEO (MASTER CLOCK) -----------------
 with col_video:
     st.markdown(
         "<div class='section-header'><span>📹 2. Panel Video Beranotasi (Annotated Stream)</span></div>",
@@ -734,6 +862,7 @@ with col_video:
     if playable_video and not is_camera_failed:
         st.video(
             playable_video,
+            loop=loop_playback,
             autoplay=(st.session_state.engine_status == "RUNNING"),
             muted=True,
         )
@@ -753,458 +882,60 @@ with col_video:
         """
         )
 
+# ----------------- PANEL 3: SUMMARY & CHARTS (SINKRON VIDEO) -----------------
 with col_summary:
-    slot_summary = st.empty()
+    st.markdown(
+        "<div class='section-header'><span>📊 3. Panel Ringkasan Agregasi & Distribusi Emisi</span></div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown("<div id='aero-tbl-counts'></div>", unsafe_allow_html=True)
+    st.markdown("<div id='aero-chart-bar'></div>", unsafe_allow_html=True)
+    st.markdown(
+        f"<div id='aero-log-title' style='font-size:1.05rem;font-weight:700;color:#f1f5f9;margin:0.35rem 0 0.55rem 0;'>⏱️ Log Perpotongan Garis (s/d 00:{init_sec:02d})</div>",
+        unsafe_allow_html=True,
+    )
+    st.markdown("<div id='aero-tbl-log'></div>", unsafe_allow_html=True)
 
-slot_panel4 = st.empty()
-slot_js_sync = st.empty()
-
-
-def render_all_live_panels(sec: int) -> None:
-    """Merender ulang seluruh metrik, tabel, dan grafik real-time untuk detik ke-sec."""
-    m = compute_snapshot_metrics(sec)
-    df_visible = m["df_visible"]
-    curr_rate_gs = m["curr_rate_gs"]
-    curr_status = m["curr_status"]
-    total_vehicles = m["total_vehicles"]
-    total_in = m["total_in"]
-    total_out = m["total_out"]
-    co2_g = m["co2_g"]
-    co2_kg = m["co2_kg"]
-    car_in, car_out = m["car_in"], m["car_out"]
-    bus_in, bus_out = m["bus_in"], m["bus_out"]
-    truck_in, truck_out = m["truck_in"], m["truck_out"]
-    recent_events = m["recent_events"]
-    status_text, status_badge_cls, status_hex = STATUS_META.get(curr_status, STATUS_META["BAIK"])
-
-    with slot_sidebar_badge.container():
-        if st.session_state.engine_status == "RUNNING":
-            st.markdown(
-                f"<div class='metric-badge badge-green' style='width:100%; text-align:center;'>● LIVE SYNC: 00:{sec:02d} / 00:{max_video_sec:02d}</div>",
-                unsafe_allow_html=True,
-            )
-        elif st.session_state.engine_status == "PAUSED":
-            st.markdown(
-                f"<div class='metric-badge badge-amber' style='width:100%; text-align:center;'>❚❚ PAUSED AT: 00:{sec:02d}</div>",
-                unsafe_allow_html=True,
-            )
-        elif st.session_state.engine_status == "RESET":
-            st.markdown(
-                "<div class='metric-badge badge-red' style='width:100%; text-align:center;'>⟳ METRICS RESET (0)</div>",
-                unsafe_allow_html=True,
-            )
-        else:
-            st.markdown(
-                f"<div class='metric-badge badge-blue' style='width:100%; text-align:center;'>✓ FULL OBSERVATION: 00:{max_video_sec:02d}</div>",
-                unsafe_allow_html=True,
-            )
-
-    with slot_header_kpi.container():
-        st.markdown(
-            f"""
-        <div class='header-box'>
-            <div style='display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem;'>
-                <div>
-                    <div class='title-text'>AeroTraffic-Vision Command Center</div>
-                    <div class='subtitle-text'>Sistem Cerdas Pemantauan Lalu Lintas Multi-Kelas & Fluktuasi Emisi CO₂ Real-Time (YOLOv8 + ByteTrack)</div>
-                </div>
-                <div style='display:flex; gap:0.5rem; flex-wrap:wrap;'>
-                    <span class='metric-badge badge-blue'>🎥 CAM-01: OBSERVASI 00:{sec:02d} / 00:{max_video_sec:02d}</span>
-                    <span class='metric-badge badge-purple'>⚙️ WORKER TERPISAH (ASYNC)</span>
-                    <span class='metric-badge {status_badge_cls}'>{status_text}</span>
-                </div>
-            </div>
-        </div>
-        """,
-            unsafe_allow_html=True,
-        )
-
-        q_col1, q_col2, q_col3, q_col4 = st.columns(4)
-        with q_col1:
-            cam_status_label = "FAILED / DISCONNECTED" if is_camera_failed else raw_state.get("camera_status", "ONLINE / STREAMING")
-            badge_style = "badge-red" if is_camera_failed else "badge-green"
-            icon = "🔴" if is_camera_failed else "🟢"
-            st.markdown(
-                f"""
-            <div class='metric-card'>
-                <div class='metric-title'>Status Kamera Observasi</div>
-                <div style='font-size:1.25rem; font-weight:700; color:#f8fafc;'>{icon} {cam_status_label}</div>
-                <div class='metric-badge {badge_style}'>{'Uji Penanganan Gagal Aktif' if is_camera_failed else 'Frame Capture Stabil'}</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with q_col2:
-            fps_val = 0.0 if (is_camera_failed or st.session_state.engine_status == "PAUSED") else raw_state.get("processing_fps", 16.9)
-            st.markdown(
-                f"""
-            <div class='metric-card'>
-                <div class='metric-title'>Processing Speed (AI Worker)</div>
-                <div class='metric-val'>{fps_val} <span style='font-size:1rem; color:#94a3b8;'>FPS</span></div>
-                <div class='metric-badge badge-blue'>Real-Time Edge Inference</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with q_col3:
-            st.markdown(
-                """
-            <div class='metric-card'>
-                <div class='metric-title'>Display / Interface Latency</div>
-                <div class='metric-val'>42 <span style='font-size:1rem; color:#94a3b8;'>ms</span></div>
-                <div class='metric-badge badge-purple'>Zero UI Freeze (Async)</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with q_col4:
-            active_model_name = raw_state.get("active_model", "yolov8n.pt")
-            st.markdown(
-                f"""
-            <div class='metric-card'>
-                <div class='metric-title'>Model Weights Aktif</div>
-                <div class='metric-val' style='font-size:1.25rem;'>{active_model_name}</div>
-                <div class='metric-badge badge-amber'>YOLOv8 + ByteTrack (3 Kelas)</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-
-        st.write("")
-        if is_camera_failed:
-            render_dark_alert(
-                "danger",
-                "⚠️ <b>Peringatan Sistem (Handling a Failed Source):</b> Aliran RTSP kamera terputus! "
-                "AI Worker menghentikan pembacaan secara aman tanpa menyebabkan dashboard macet (<i>Graceful Degradation</i>).",
-            )
-        elif st.session_state.engine_status == "PAUSED":
-            render_dark_alert(
-                "warn",
-                f"⏸️ <b>Sistem Dijeda (Paused):</b> Playhead dikunci pada detik <code>00:{sec:02d}</code>.",
-            )
-        elif not is_camera_failed and curr_status == "BAHAYA" and not st.session_state.manual_reset:
-            render_dark_alert(
-                "danger",
-                f"🚨 <b>PERINGATAN EMISI BAHAYA (Detik 00:{sec:02d}):</b> Laju jejak karbon mencapai "
-                f"<b>{curr_rate_gs:.1f} g CO₂/detik</b>, melewati ambang batas bahaya (<code>≥ {danger_threshold_gs:.0f} g/detik</code>) "
-                "akibat lonjakan kepadatan kendaraan / armada berat!",
-            )
-
-        kpi1, kpi2, kpi3, kpi4 = st.columns(4)
-        with kpi1:
-            st.markdown(
-                f"""
-            <div class='metric-card'>
-                <div class='metric-title'>🚗 Total Kendaraan Terhitung</div>
-                <div class='metric-val'>{total_vehicles} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
-                <div style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>s/d Detik <b>00:{sec:02d}</b> ({raw_state.get('total_frames', 1192)} Frame Total)</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with kpi2:
-            st.markdown(
-                f"""
-            <div class='metric-card'>
-                <div class='metric-title'>⬇️ Arus Masuk (Inflow / B→A)</div>
-                <div class='metric-val' style='color:#38bdf8;'>{total_in} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
-                <div style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>Proporsi: <b>{(total_in / max(1, total_vehicles) * 100):.1f}%</b> dari arus terhitung</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with kpi3:
-            st.markdown(
-                f"""
-            <div class='metric-card'>
-                <div class='metric-title'>⬆️ Arus Keluar (Outflow / A→B)</div>
-                <div class='metric-val' style='color:#818cf8;'>{total_out} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
-                <div style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>Proporsi: <b>{(total_out / max(1, total_vehicles) * 100):.1f}%</b> dari arus terhitung</div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        with kpi4:
-            st.markdown(
-                f"""
-            <div class='metric-card' style='border-color:{status_hex}55;'>
-                <div class='metric-title'>🌱 Laju & Jejak Karbon (CO₂)</div>
-                <div class='metric-val' style='color:{status_hex};'>{curr_rate_gs:.1f} <span style='font-size:0.95rem; color:#94a3b8;'>g/detik</span></div>
-                <div style='color:#cbd5e1; font-size:0.78rem; margin-top:0.25rem;'>Akumulasi: <b>{co2_g:,.0f} g</b> ({co2_kg:.2f} kg) &bull; <b>{curr_status}</b></div>
-            </div>
-            """,
-                unsafe_allow_html=True,
-            )
-        st.write("")
-
-    with slot_summary.container():
-        st.markdown(
-            "<div class='section-header'><span>📊 3. Panel Ringkasan Agregasi & Distribusi Emisi</span></div>",
-            unsafe_allow_html=True,
-        )
-        df_counts = pd.DataFrame(
-            [
-                {
-                    "Kelas": "Car",
-                    "IN": car_in,
-                    "OUT": car_out,
-                    "Total": car_in + car_out,
-                    "EF/km": f"{DEFAULT_EF_PER_KM['car']:.0f}",
-                    f"Per {segment_m}m": f"{active_factors['car']:.0f} g",
-                    "CO₂ (g)": f"{(car_in + car_out) * active_factors['car']:,.0f}",
-                },
-                {
-                    "Kelas": "Bus",
-                    "IN": bus_in,
-                    "OUT": bus_out,
-                    "Total": bus_in + bus_out,
-                    "EF/km": f"{DEFAULT_EF_PER_KM['bus']:.0f}",
-                    f"Per {segment_m}m": f"{active_factors['bus']:.0f} g",
-                    "CO₂ (g)": f"{(bus_in + bus_out) * active_factors['bus']:,.0f}",
-                },
-                {
-                    "Kelas": "Truck",
-                    "IN": truck_in,
-                    "OUT": truck_out,
-                    "Total": truck_in + truck_out,
-                    "EF/km": f"{DEFAULT_EF_PER_KM['truck']:.0f}",
-                    f"Per {segment_m}m": f"{active_factors['truck']:.0f} g",
-                    "CO₂ (g)": f"{(truck_in + truck_out) * active_factors['truck']:,.0f}",
-                },
-            ]
-        )
-        render_dark_table(df_counts)
-
-        bar_rows = [
-            {"Kelas": "Car", "Arah": "IN", "Jumlah": car_in},
-            {"Kelas": "Car", "Arah": "OUT", "Jumlah": car_out},
-            {"Kelas": "Bus", "Arah": "IN", "Jumlah": bus_in},
-            {"Kelas": "Bus", "Arah": "OUT", "Jumlah": bus_out},
-            {"Kelas": "Truck", "Arah": "IN", "Jumlah": truck_in},
-            {"Kelas": "Truck", "Arah": "OUT", "Jumlah": truck_out},
-        ]
-        df_bar = pd.DataFrame(bar_rows)
-        if total_vehicles > 0:
-            c_bar = (
-                alt.Chart(df_bar)
-                .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
-                .encode(
-                    x=alt.X("Kelas:N", title="Kelas Kendaraan", axis=alt.Axis(labelAngle=0)),
-                    xOffset="Arah:N",
-                    y=alt.Y("Jumlah:Q", title="Volume (Unit)"),
-                    color=alt.Color(
-                        "Arah:N",
-                        scale=alt.Scale(domain=["IN", "OUT"], range=["#38bdf8", "#818cf8"]),
-                        legend=alt.Legend(orient="top"),
-                    ),
-                    tooltip=["Kelas", "Arah", "Jumlah"],
-                )
-                .properties(height=185)
-            )
-            st.altair_chart(style_dark_chart(c_bar), width="stretch", theme=None)
-        else:
-            st.caption("Menunggu kendaraan melintasi garis pada detik awal...")
-
-        st.markdown(f"##### ⏱️ Log Perpotongan Garis (s/d 00:{sec:02d})")
-        if recent_events:
-            df_ev = pd.DataFrame(recent_events)[["time", "track_id", "class", "direction", "co2_grams"]]
-            df_ev.columns = ["Detik Video", "Track ID", "Kelas", "Arah", "CO₂ (g)"]
-            render_dark_table(df_ev, max_height=205)
-        else:
-            st.caption("Belum ada kendaraan yang melintasi garis hitung hingga detik ini.")
-
-    with slot_panel4.container():
-        st.markdown("<hr style='border-color:rgba(255,255,255,0.08); margin:1.3rem 0;'>", unsafe_allow_html=True)
-        st.markdown(
-            f"""
-        <div class='section-header'>
-            <span>📈 4. Panel Tren Real-Time Per Detik Video (00:00 – 00:{sec:02d}) &mdash; Fluktuasi Karbon & Batas Aman/Bahaya</span>
-        </div>
-        """,
-            unsafe_allow_html=True,
-        )
-
-        if not df_visible.empty:
-            n_good = int((df_visible["emission_status"] == "BAIK").sum())
-            n_warn = int((df_visible["emission_status"] == "WASPADA").sum())
-            n_danger = int((df_visible["emission_status"] == "BAHAYA").sum())
-            total_obs_secs = len(df_visible)
-            peak_rate_row = df_visible.loc[df_visible["active_co2_rate_gs"].idxmax()]
-            min_rate_row = df_visible.loc[df_visible["active_co2_rate_gs"].idxmin()]
-
-            z1, z2, z3, z4 = st.columns(4)
-            z1.markdown(
-                f"<div class='metric-badge badge-green' style='width:100%;text-align:center;'>🟢 Zona Baik (≤ {good_threshold_gs:.0f} g/s): {n_good} dtk ({n_good/total_obs_secs*100:.0f}%)</div>",
-                unsafe_allow_html=True,
-            )
-            z2.markdown(
-                f"<div class='metric-badge badge-amber' style='width:100%;text-align:center;'>🟡 Zona Waspada ({good_threshold_gs:.0f}–{danger_threshold_gs:.0f} g/s): {n_warn} dtk ({n_warn/total_obs_secs*100:.0f}%)</div>",
-                unsafe_allow_html=True,
-            )
-            z3.markdown(
-                f"<div class='metric-badge badge-red' style='width:100%;text-align:center;'>🔴 Zona Bahaya (≥ {danger_threshold_gs:.0f} g/s): {n_danger} dtk ({n_danger/total_obs_secs*100:.0f}%)</div>",
-                unsafe_allow_html=True,
-            )
-            z4.markdown(
-                f"<div class='metric-badge badge-purple' style='width:100%;text-align:center;'>🔺 Puncak: {peak_rate_row['active_co2_rate_gs']:.1f} g/s @ {peak_rate_row['time_label']}</div>",
-                unsafe_allow_html=True,
-            )
-
-            st.write("")
-            st.markdown(
-                "<p style='font-size:0.9rem; font-weight:600; color:#e2e8f0; margin-bottom:0.2rem;'>"
-                "🌿 Kurva Fluktuasi Jejak Karbon Real-Time Per Detik Video (gram CO₂/detik) + Ambang Batas"
-                "</p>",
-                unsafe_allow_html=True,
-            )
-
-            max_y_val = max(
-                float(df_visible["active_co2_rate_gs"].max()) * 1.15,
-                float(danger_threshold_gs) * 1.18,
-            )
-            x_domain = [0, max(1, max_video_sec)]
-
-            base_rate = alt.Chart(df_visible).encode(
-                x=alt.X("second:Q", title="Waktu Video (detik ke-)", scale=alt.Scale(domain=x_domain), axis=alt.Axis(labelAngle=0)),
-                y=alt.Y("active_co2_rate_gs:Q", title="Laju Emisi (g CO₂/detik)", scale=alt.Scale(domain=[0, max_y_val])),
-            )
-            area_rate = base_rate.mark_area(
-                line={"color": "#38bdf8", "strokeWidth": 2.5},
-                color=alt.Gradient(
-                    gradient="linear",
-                    stops=[
-                        alt.GradientStop(color="rgba(56, 189, 248, 0.32)", offset=0),
-                        alt.GradientStop(color="rgba(56, 189, 248, 0.02)", offset=1),
-                    ],
-                    x1=1, x2=1, y1=1, y2=0,
-                ),
-                interpolate="monotone",
-            )
-            points_status = base_rate.mark_circle(size=55, opacity=0.95).encode(
-                color=alt.Color(
-                    "emission_status:N",
-                    scale=alt.Scale(domain=["BAIK", "WASPADA", "BAHAYA"], range=["#34d399", "#fbbf24", "#f87171"]),
-                    legend=alt.Legend(title="Status Emisi", orient="top"),
-                ),
-                tooltip=[
-                    alt.Tooltip("time_label:N", title="Waktu Video"),
-                    alt.Tooltip("active_co2_rate_gs:Q", title="Laju Emisi (g/s)", format=".1f"),
-                    alt.Tooltip("emission_status:N", title="Status Ambang"),
-                    alt.Tooltip("active_car:Q", title="Mobil Aktif", format=".1f"),
-                    alt.Tooltip("active_bus:Q", title="Bus Aktif", format=".1f"),
-                    alt.Tooltip("active_truck:Q", title="Truk Aktif", format=".1f"),
-                    alt.Tooltip("crossing_co2_g:Q", title="Emisi Crossing Detik Ini (g)"),
-                ],
-            )
-            df_thresh_good = pd.DataFrame([{"y": good_threshold_gs, "label": f"Batas Baik ({good_threshold_gs:.0f} g/s)"}])
-            df_thresh_danger = pd.DataFrame([{"y": danger_threshold_gs, "label": f"Batas Bahaya ({danger_threshold_gs:.0f} g/s)"}])
-            rule_good = alt.Chart(df_thresh_good).mark_rule(color="#34d399", strokeWidth=2, strokeDash=[6, 4]).encode(
-                y="y:Q", tooltip=[alt.Tooltip("label:N", title="Parameter")]
-            )
-            text_good = alt.Chart(df_thresh_good).mark_text(align="left", dx=6, dy=12, color="#34d399", fontSize=11, fontWeight="bold").encode(
-                x=alt.value(5), y="y:Q", text="label:N"
-            )
-            rule_danger = alt.Chart(df_thresh_danger).mark_rule(color="#f87171", strokeWidth=2, strokeDash=[6, 4]).encode(
-                y="y:Q", tooltip=[alt.Tooltip("label:N", title="Parameter")]
-            )
-            text_danger = alt.Chart(df_thresh_danger).mark_text(align="left", dx=6, dy=-7, color="#f87171", fontSize=11, fontWeight="bold").encode(
-                x=alt.value(5), y="y:Q", text="label:N"
-            )
-            chart_main_co2 = (area_rate + points_status + rule_good + text_good + rule_danger + text_danger).properties(height=290)
-            st.altair_chart(style_dark_chart(chart_main_co2), width="stretch", theme=None)
-            st.caption(
-                f"📉 **Terendah:** `{min_rate_row['active_co2_rate_gs']:.1f} g/s` pada `{min_rate_row['time_label']}` | "
-                f"📈 **Tertinggi:** `{peak_rate_row['active_co2_rate_gs']:.1f} g/s` pada `{peak_rate_row['time_label']}` | "
-                f"⚖️ **Rata-rata s/d 00:{sec:02d}:** `{df_visible['active_co2_rate_gs'].mean():.1f} g/s`"
-            )
-            st.write("")
-
-            tc1, tc2, tc3 = st.columns(3)
-            with tc1:
-                st.markdown(
-                    "<p style='text-align:center;font-size:0.84rem;color:#94a3b8;'>🚗 Kepadatan Kendaraan Aktif per Kelas (Tiap Detik)</p>",
-                    unsafe_allow_html=True,
-                )
-                df_active_melt = df_visible[["second", "active_car", "active_bus", "active_truck"]].melt(
-                    "second", var_name="Kelas", value_name="Rata2 Aktif"
-                )
-                df_active_melt["Kelas"] = df_active_melt["Kelas"].replace(
-                    {"active_car": "Car", "active_bus": "Bus", "active_truck": "Truck"}
-                )
-                c_active = (
-                    alt.Chart(df_active_melt)
-                    .mark_line(strokeWidth=2.2, interpolate="monotone")
-                    .encode(
-                        x=alt.X("second:Q", title="Detik Video", scale=alt.Scale(domain=x_domain)),
-                        y=alt.Y("Rata2 Aktif:Q", title="Kendaraan di Jalan"),
-                        color=alt.Color(
-                            "Kelas:N",
-                            scale=alt.Scale(domain=["Car", "Bus", "Truck"], range=["#38bdf8", "#c084fc", "#f59e0b"]),
-                            legend=alt.Legend(orient="bottom"),
-                        ),
-                        tooltip=["second:Q", "Kelas:N", alt.Tooltip("Rata2 Aktif:Q", format=".1f")],
-                    )
-                    .properties(height=220)
-                )
-                st.altair_chart(style_dark_chart(c_active), width="stretch", theme=None)
-
-            with tc2:
-                st.markdown(
-                    "<p style='text-align:center;font-size:0.84rem;color:#94a3b8;'>⚡ Lonjakan Emisi Crossing Garis per Detik (gram)</p>",
-                    unsafe_allow_html=True,
-                )
-                c_cross = (
-                    alt.Chart(df_visible)
-                    .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3, color="#f59e0b")
-                    .encode(
-                        x=alt.X("second:Q", title="Detik Video", scale=alt.Scale(domain=x_domain)),
-                        y=alt.Y("crossing_co2_g:Q", title="CO₂ Crossing (g)"),
-                        tooltip=[
-                            alt.Tooltip("time_label:N", title="Waktu"),
-                            alt.Tooltip("crossing_total:Q", title="Kendaraan Melintas"),
-                            alt.Tooltip("crossing_co2_g:Q", title="Emisi Crossing (g)"),
-                        ],
-                    )
-                    .properties(height=220)
-                )
-                st.altair_chart(style_dark_chart(c_cross), width="stretch", theme=None)
-
-            with tc3:
-                st.markdown(
-                    "<p style='text-align:center;font-size:0.84rem;color:#94a3b8;'>📈 Akumulasi Total Emisi CO₂ Sesi (kg)</p>",
-                    unsafe_allow_html=True,
-                )
-                c_cum = (
-                    alt.Chart(df_visible)
-                    .mark_area(
-                        line={"color": "#34d399", "strokeWidth": 2.4},
-                        color=alt.Gradient(
-                            gradient="linear",
-                            stops=[
-                                alt.GradientStop(color="rgba(52,211,153,0.35)", offset=0),
-                                alt.GradientStop(color="rgba(52,211,153,0.02)", offset=1),
-                            ],
-                            x1=1, x2=1, y1=1, y2=0,
-                        ),
-                        interpolate="monotone",
-                    )
-                    .encode(
-                        x=alt.X("second:Q", title="Detik Video", scale=alt.Scale(domain=x_domain)),
-                        y=alt.Y("cum_co2_kg:Q", title="Akumulasi CO₂ (kg)"),
-                        tooltip=[
-                            alt.Tooltip("time_label:N", title="Waktu"),
-                            alt.Tooltip("cum_vehicles:Q", title="Total Kendaraan"),
-                            alt.Tooltip("cum_co2_kg:Q", title="Akumulasi (kg)", format=".3f"),
-                        ],
-                    )
-                    .properties(height=220)
-                )
-                st.altair_chart(style_dark_chart(c_cum), width="stretch", theme=None)
-        else:
-            render_dark_alert(
-                "info",
-                "📊 Data tren dalam kondisi Reset (0). Tekan <b>▶ Live Sync</b> atau <b>⏩ Penuh</b> untuk menampilkan analisis per detik.",
-            )
+# ----------------- PANEL 4: REAL-TIME PER-SECOND TREND (SINKRON VIDEO) -----------------
+st.markdown("<hr style='border-color:rgba(255,255,255,0.08); margin:1.3rem 0;'>", unsafe_allow_html=True)
+st.markdown(
+    f"""
+<div class='section-header'>
+    <span id='aero-p4-title'>📈 4. Panel Tren Real-Time Per Detik Video (00:00 – 00:{init_sec:02d}) &mdash; Fluktuasi Karbon & Batas Aman/Bahaya</span>
+</div>
+""",
+    unsafe_allow_html=True,
+)
+st.markdown(
+    """
+<div id='aero-p4-zones' style='display:grid; grid-template-columns:repeat(4, minmax(0, 1fr)); gap:0.75rem; margin-bottom:0.85rem;'>
+    <div id='aero-z-good' class='metric-badge badge-green' style='width:100%;text-align:center;'>🟢 Zona Baik: -</div>
+    <div id='aero-z-warn' class='metric-badge badge-amber' style='width:100%;text-align:center;'>🟡 Zona Waspada: -</div>
+    <div id='aero-z-danger' class='metric-badge badge-red' style='width:100%;text-align:center;'>🔴 Zona Bahaya: -</div>
+    <div id='aero-z-peak' class='metric-badge badge-purple' style='width:100%;text-align:center;'>🔺 Puncak: -</div>
+</div>
+<p style='font-size:0.9rem; font-weight:600; color:#e2e8f0; margin-bottom:0.35rem;'>
+    🌿 Kurva Fluktuasi Jejak Karbon Real-Time Per Detik Video (gram CO₂/detik) + Ambang Batas
+</p>
+<div id='aero-chart-main'></div>
+<div id='aero-p4-caption' style='color:#94a3b8; font-size:0.82rem; margin:0.35rem 0 0.85rem 0;'></div>
+<div style='display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:0.85rem;'>
+    <div>
+        <p style='text-align:center;font-size:0.84rem;color:#94a3b8;margin-bottom:0.25rem;'>🚗 Kepadatan Kendaraan Aktif per Kelas (Tiap Detik)</p>
+        <div id='aero-chart-active'></div>
+    </div>
+    <div>
+        <p style='text-align:center;font-size:0.84rem;color:#94a3b8;margin-bottom:0.25rem;'>⚡ Lonjakan Emisi Crossing Garis per Detik (gram)</p>
+        <div id='aero-chart-cross'></div>
+    </div>
+    <div>
+        <p style='text-align:center;font-size:0.84rem;color:#94a3b8;margin-bottom:0.25rem;'>📈 Akumulasi Total Emisi CO₂ Sesi (kg)</p>
+        <div id='aero-chart-cum'></div>
+    </div>
+</div>
+""",
+    unsafe_allow_html=True,
+)
 
 # ==========================================
 # PANEL 5: PENJELASAN SUMBER ANGKA & PARAMETER AMBANG BATAS EMISI
@@ -1282,79 +1013,423 @@ with st.expander("📖 Sumber Angka Perhitungan Emisi CO₂ & Dasar Penentuan Ba
         )
 
 # ==========================================
-# LIVE FRAGMENT: AUTO-ADVANCE & SYNC VIDEO + PANELS
+# VIDEO MASTER-CLOCK JS ENGINE (0ms LAG, 100% SINKRON PLAY/PAUSE/SEEK)
 # ==========================================
-should_auto_tick = (
-    st.session_state.engine_status == "RUNNING"
-    and not is_camera_failed
-    and not df_full.empty
+timeline_payload = df_full.to_dict(orient="records") if not df_full.empty else []
+all_events_payload = raw_state.get("all_events") or raw_state.get("recent_events") or []
+
+sync_payload = {
+    "timeline": timeline_payload,
+    "events": all_events_payload,
+    "factors": active_factors,
+    "efPerKm": DEFAULT_EF_PER_KM,
+    "segmentM": int(segment_m),
+    "goodLimit": float(good_threshold_gs),
+    "dangerLimit": float(danger_threshold_gs),
+    "maxSec": int(max_video_sec),
+    "totalFrames": int(raw_state.get("total_frames", 1192)),
+    "procFps": float(raw_state.get("processing_fps", 16.9)),
+    "isFailed": bool(is_camera_failed),
+    "loopPlayback": bool(loop_playback),
+    "cmd": str(st.session_state.last_cmd),
+    "cmdNonce": int(st.session_state.video_seek_nonce),
+    "scrubTarget": int(min(int(st.session_state.playhead_sec), max_video_sec)),
+}
+
+sync_html_template = """
+<script>
+(function() {
+    const P = __PAYLOAD_JSON__;
+    const doc = window.parent.document;
+
+    function esc(s) {
+        return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+    }
+    function pad2(n) { return String(Math.max(0, Math.floor(n))).padStart(2, "0"); }
+    function setHTML(id, html) {
+        const el = doc.getElementById(id);
+        if (el) el.innerHTML = html;
+    }
+
+    function buildTableHTML(headers, rows, maxHeight) {
+        const ths = headers.map(h => `<th>${esc(h)}</th>`).join("");
+        const trs = rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join("")}</tr>`).join("");
+        const style = maxHeight ? `max-height:${maxHeight}px; overflow-y:auto;` : "";
+        return `<div class="dark-tbl-wrap" style="${style}"><table class="dark-tbl"><thead><tr>${ths}</tr></thead><tbody>${trs}</tbody></table></div>`;
+    }
+
+    function renderBarSVG(carIn, carOut, busIn, busOut, truckIn, truckOut) {
+        const W = 520, H = 185, ml = 42, mr = 14, mt = 26, mb = 30;
+        const pw = W - ml - mr, ph = H - mt - mb;
+        const groups = [
+            { label: "Bus", inV: busIn, outV: busOut },
+            { label: "Car", inV: carIn, outV: carOut },
+            { label: "Truck", inV: truckIn, outV: truckOut },
+        ];
+        const maxV = Math.max(4, ...groups.flatMap(g => [g.inV, g.outV])) * 1.15;
+        let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:#0d1527;border-radius:10px;border:1px solid rgba(255,255,255,0.08);margin-bottom:0.55rem;">`;
+        // Legend
+        svg += `<rect x="${ml}" y="7" width="10" height="10" rx="2" fill="#38bdf8"/><text x="${ml+14}" y="16" fill="#cbd5e1" font-size="11">IN</text>`;
+        svg += `<rect x="${ml+45}" y="7" width="10" height="10" rx="2" fill="#818cf8"/><text x="${ml+59}" y="16" fill="#cbd5e1" font-size="11">OUT</text>`;
+        // Y grid
+        for (let i = 0; i <= 4; i++) {
+            const val = Math.round((maxV * i) / 4);
+            const y = mt + ph - (ph * i) / 4;
+            svg += `<line x1="${ml}" y1="${y.toFixed(1)}" x2="${W-mr}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.14)"/>`;
+            svg += `<text x="${ml-6}" y="${(y+4).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="10">${val}</text>`;
+        }
+        const gw = pw / 3;
+        groups.forEach((g, idx) => {
+            const cx = ml + gw * (idx + 0.5);
+            const bw = Math.min(26, gw * 0.28);
+            const hIn = (g.inV / maxV) * ph;
+            const hOut = (g.outV / maxV) * ph;
+            svg += `<rect x="${(cx - bw - 3).toFixed(1)}" y="${(mt + ph - hIn).toFixed(1)}" width="${bw}" height="${Math.max(0, hIn).toFixed(1)}" rx="3" fill="#38bdf8"><title>${g.label} IN: ${g.inV}</title></rect>`;
+            svg += `<rect x="${(cx + 3).toFixed(1)}" y="${(mt + ph - hOut).toFixed(1)}" width="${bw}" height="${Math.max(0, hOut).toFixed(1)}" rx="3" fill="#818cf8"><title>${g.label} OUT: ${g.outV}</title></rect>`;
+            svg += `<text x="${cx.toFixed(1)}" y="${H-10}" text-anchor="middle" fill="#cbd5e1" font-size="11">${g.label}</text>`;
+        });
+        svg += `</svg>`;
+        return svg;
+    }
+
+    function renderMainChartSVG(vis) {
+        const W = 980, H = 285, ml = 54, mr = 20, mt = 24, mb = 32;
+        const pw = W - ml - mr, ph = H - mt - mb;
+        const maxX = Math.max(1, P.maxSec);
+        const maxRate = vis.length ? Math.max(...vis.map(d => d.active_co2_rate_gs)) : 0;
+        const maxY = Math.max(maxRate * 1.15, P.dangerLimit * 1.18, 20);
+        const sx = s => ml + (s / maxX) * pw;
+        const sy = v => mt + ph - (Math.min(v, maxY) / maxY) * ph;
+
+        let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:#0d1527;border-radius:12px;border:1px solid rgba(255,255,255,0.08);">`;
+        svg += `<defs><linearGradient id="aeroMainGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#38bdf8" stop-opacity="0.34"/><stop offset="100%" stop-color="#38bdf8" stop-opacity="0.02"/></linearGradient></defs>`;
+        // Grid Y
+        for (let i = 0; i <= 4; i++) {
+            const val = Math.round((maxY * i) / 4);
+            const y = sy(val);
+            svg += `<line x1="${ml}" y1="${y.toFixed(1)}" x2="${W-mr}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.14)"/>`;
+            svg += `<text x="${ml-8}" y="${(y+4).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="11">${val}</text>`;
+        }
+        // Grid X ticks
+        const stepX = maxX <= 20 ? 2 : 5;
+        for (let s = 0; s <= maxX; s += stepX) {
+            const x = sx(s);
+            svg += `<line x1="${x.toFixed(1)}" y1="${mt}" x2="${x.toFixed(1)}" y2="${mt+ph}" stroke="rgba(148,163,184,0.08)"/>`;
+            svg += `<text x="${x.toFixed(1)}" y="${H-10}" text-anchor="middle" fill="#94a3b8" font-size="11">${s}</text>`;
+        }
+        if (vis.length > 0) {
+            const pts = vis.map(d => `${sx(d.second).toFixed(1)},${sy(d.active_co2_rate_gs).toFixed(1)}`);
+            const firstX = sx(vis[0].second).toFixed(1);
+            const lastX = sx(vis[vis.length - 1].second).toFixed(1);
+            const baseY = (mt + ph).toFixed(1);
+            svg += `<polygon points="${firstX},${baseY} ${pts.join(" ")} ${lastX},${baseY}" fill="url(#aeroMainGrad)"/>`;
+            svg += `<polyline points="${pts.join(" ")}" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linejoin="round"/>`;
+        }
+        // Threshold lines
+        const yGood = sy(P.goodLimit);
+        const yDanger = sy(P.dangerLimit);
+        svg += `<line x1="${ml}" y1="${yGood.toFixed(1)}" x2="${W-mr}" y2="${yGood.toFixed(1)}" stroke="#34d399" stroke-width="2" stroke-dasharray="6,4"/>`;
+        svg += `<text x="${ml+6}" y="${(yGood+13).toFixed(1)}" fill="#34d399" font-size="11" font-weight="bold">Batas Baik (${P.goodLimit.toFixed(0)} g/s)</text>`;
+        svg += `<line x1="${ml}" y1="${yDanger.toFixed(1)}" x2="${W-mr}" y2="${yDanger.toFixed(1)}" stroke="#f87171" stroke-width="2" stroke-dasharray="6,4"/>`;
+        svg += `<text x="${ml+6}" y="${(yDanger-6).toFixed(1)}" fill="#f87171" font-size="11" font-weight="bold">Batas Bahaya (${P.dangerLimit.toFixed(0)} g/s)</text>`;
+
+        // Status points
+        const dotColors = { BAIK: "#34d399", WASPADA: "#fbbf24", BAHAYA: "#f87171" };
+        vis.forEach((d, idx) => {
+            const cx = sx(d.second).toFixed(1);
+            const cy = sy(d.active_co2_rate_gs).toFixed(1);
+            const col = dotColors[d.emission_status] || "#38bdf8";
+            const r = idx === vis.length - 1 ? 5.5 : 3.8;
+            svg += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${col}" stroke="#070a12" stroke-width="1"><title>${d.time_label} | ${d.active_co2_rate_gs.toFixed(1)} g/s (${d.emission_status}) | Car:${d.active_car.toFixed(1)} Bus:${d.active_bus.toFixed(1)} Truck:${d.active_truck.toFixed(1)}</title></circle>`;
+        });
+        svg += `</svg>`;
+        return svg;
+    }
+
+    function renderMiniChart(vis, mode) {
+        const W = 320, H = 200, ml = 36, mr = 10, mt = 18, mb = 28;
+        const pw = W - ml - mr, ph = H - mt - mb;
+        const maxX = Math.max(1, P.maxSec);
+        const sx = s => ml + (s / maxX) * pw;
+        let maxY = 5;
+        if (vis.length) {
+            if (mode === "active") maxY = Math.max(4, ...vis.flatMap(d => [d.active_car, d.active_bus, d.active_truck])) * 1.15;
+            else if (mode === "cross") maxY = Math.max(50, ...vis.map(d => d.crossing_co2_g)) * 1.15;
+            else maxY = Math.max(0.2, ...vis.map(d => d.cum_co2_kg)) * 1.15;
+        }
+        const sy = v => mt + ph - (v / maxY) * ph;
+        let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;background:#0d1527;border-radius:10px;border:1px solid rgba(255,255,255,0.08);">`;
+        for (let i = 0; i <= 3; i++) {
+            const val = (maxY * i) / 3;
+            const y = sy(val);
+            svg += `<line x1="${ml}" y1="${y.toFixed(1)}" x2="${W-mr}" y2="${y.toFixed(1)}" stroke="rgba(148,163,184,0.14)"/>`;
+            svg += `<text x="${ml-5}" y="${(y+3).toFixed(1)}" text-anchor="end" fill="#94a3b8" font-size="9">${mode === "cum" ? val.toFixed(1) : Math.round(val)}</text>`;
+        }
+        for (let s = 0; s <= maxX; s += 10) {
+            svg += `<text x="${sx(s).toFixed(1)}" y="${H-8}" text-anchor="middle" fill="#94a3b8" font-size="9">${s}</text>`;
+        }
+        if (vis.length) {
+            if (mode === "active") {
+                [
+                    ["active_car", "#38bdf8", "Car"],
+                    ["active_bus", "#c084fc", "Bus"],
+                    ["active_truck", "#f59e0b", "Truck"],
+                ].forEach(([key, col]) => {
+                    const pts = vis.map(d => `${sx(d.second).toFixed(1)},${sy(d[key]).toFixed(1)}`).join(" ");
+                    svg += `<polyline points="${pts}" fill="none" stroke="${col}" stroke-width="2"/>`;
+                });
+                svg += `<text x="${ml+4}" y="12" fill="#38bdf8" font-size="9">● Car</text><text x="${ml+45}" y="12" fill="#c084fc" font-size="9">● Bus</text><text x="${ml+85}" y="12" fill="#f59e0b" font-size="9">● Truck</text>`;
+            } else if (mode === "cross") {
+                const bw = Math.max(2, pw / (maxX + 1) - 1.2);
+                vis.forEach(d => {
+                    const h = (d.crossing_co2_g / maxY) * ph;
+                    if (h > 0) svg += `<rect x="${(sx(d.second) - bw/2).toFixed(1)}" y="${(mt+ph-h).toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="1.5" fill="#f59e0b"><title>${d.time_label}: ${d.crossing_co2_g} g</title></rect>`;
+                });
+            } else {
+                const pts = vis.map(d => `${sx(d.second).toFixed(1)},${sy(d.cum_co2_kg).toFixed(1)}`);
+                svg += `<polygon points="${sx(vis[0].second).toFixed(1)},${(mt+ph).toFixed(1)} ${pts.join(" ")} ${sx(vis[vis.length-1].second).toFixed(1)},${(mt+ph).toFixed(1)}" fill="rgba(52,211,153,0.22)"/>`;
+                svg += `<polyline points="${pts.join(" ")}" fill="none" stroke="#34d399" stroke-width="2.2"/>`;
+            }
+        }
+        svg += `</svg>`;
+        return svg;
+    }
+
+    function renderAtSec(sec, isPaused, isResetMode) {
+        const clampedSec = Math.max(0, Math.min(P.maxSec, Math.floor(sec)));
+        const vis = isResetMode ? [] : P.timeline.filter(d => d.second <= clampedSec);
+        const latest = vis.length ? vis[vis.length - 1] : null;
+        const currRate = latest ? latest.active_co2_rate_gs : 0.0;
+        const currStatus = latest ? latest.emission_status : "BAIK";
+        const co2G = latest ? latest.cum_co2_grams : 0.0;
+        const co2Kg = latest ? latest.cum_co2_kg : 0.0;
+
+        const evs = isResetMode ? [] : P.events.filter(e => Number(e.second || 0) <= clampedSec);
+        const countDir = (cls, dir) => evs.filter(e => e.class === cls && e.direction === dir).length;
+        const carIn = countDir("car", "IN"), carOut = countDir("car", "OUT");
+        const busIn = countDir("bus", "IN"), busOut = countDir("bus", "OUT");
+        const truckIn = countDir("truck", "IN"), truckOut = countDir("truck", "OUT");
+        const totIn = carIn + busIn + truckIn;
+        const totOut = carOut + busOut + truckOut;
+        const totVeh = totIn + totOut;
+
+        const metaMap = {
+            BAIK: ["🟢 STATUS EMISI: BAIK / AMAN", "badge-green", "#34d399"],
+            WASPADA: ["🟡 STATUS EMISI: WASPADA / SEDANG", "badge-amber", "#fbbf24"],
+            BAHAYA: ["🔴 STATUS EMISI: BAHAYA / TINGGI", "badge-red", "#f87171"],
+        };
+        const [stText, stBadge, stHex] = metaMap[currStatus] || metaMap.BAIK;
+
+        // Sidebar badge
+        if (isResetMode) {
+            setHTML("aero-sb-badge", `<div class='metric-badge badge-red' style='width:100%; text-align:center;'>⟳ METRICS RESET (0)</div>`);
+        } else if (isPaused) {
+            setHTML("aero-sb-badge", `<div class='metric-badge badge-amber' style='width:100%; text-align:center;'>❚❚ PAUSED AT: 00:${pad2(clampedSec)}</div>`);
+        } else {
+            setHTML("aero-sb-badge", `<div class='metric-badge badge-green' style='width:100%; text-align:center;'>● LIVE SYNC: 00:${pad2(clampedSec)} / 00:${pad2(P.maxSec)}</div>`);
+        }
+
+        // Header badges
+        setHTML("aero-obs-badge", `🎥 CAM-01: OBSERVASI 00:${pad2(clampedSec)} / 00:${pad2(P.maxSec)}`);
+        const stBadgeEl = doc.getElementById("aero-status-badge");
+        if (stBadgeEl) {
+            stBadgeEl.className = `metric-badge ${stBadge}`;
+            stBadgeEl.textContent = stText;
+        }
+        const fpsVal = (P.isFailed || isPaused) ? "0.0" : P.procFps;
+        setHTML("aero-q-fps", `${fpsVal} <span style='font-size:1rem; color:#94a3b8;'>FPS</span>`);
+
+        // Alert banner
+        let alertHtml = "";
+        if (P.isFailed) {
+            alertHtml = `<div class='aero-alert aero-alert-danger'>⚠️ <b>Peringatan Sistem (Handling a Failed Source):</b> Aliran RTSP kamera terputus! AI Worker menghentikan pembacaan secara aman tanpa menyebabkan dashboard macet (<i>Graceful Degradation</i>).</div>`;
+        } else if (!isResetMode && currStatus === "BAHAYA") {
+            const pauseNote = isPaused ? " &bull; <i>(Video dijeda pada detik ini)</i>" : "";
+            alertHtml = `<div class='aero-alert aero-alert-danger'>🚨 <b>PERINGATAN EMISI BAHAYA (Detik 00:${pad2(clampedSec)}):</b> Laju jejak karbon mencapai <b>${currRate.toFixed(1)} g CO₂/detik</b>, melewati ambang batas bahaya (<code>≥ ${P.dangerLimit.toFixed(0)} g/detik</code>) akibat lonjakan kepadatan kendaraan / armada berat!${pauseNote}</div>`;
+        } else if (isPaused && !isResetMode) {
+            alertHtml = `<div class='aero-alert aero-alert-warn'>⏸️ <b>Video & Panel Dijeda (Paused):</b> Seluruh metrik analisis disinkronkan tepat pada detik <code>00:${pad2(clampedSec)}</code>.</div>`;
+        }
+        setHTML("aero-alert-slot", alertHtml);
+
+        // KPI Cards
+        setHTML("aero-kpi-total-val", `${totVeh} <span style='font-size:1rem; color:#94a3b8;'>Unit</span>`);
+        setHTML("aero-kpi-total-sub", `s/d Detik <b>00:${pad2(clampedSec)}</b> (${P.totalFrames} Frame Total)`);
+        setHTML("aero-kpi-in-val", `${totIn} <span style='font-size:1rem; color:#94a3b8;'>Unit</span>`);
+        setHTML("aero-kpi-in-sub", `Proporsi: <b>${((totIn / Math.max(1, totVeh)) * 100).toFixed(1)}%</b> dari arus terhitung`);
+        setHTML("aero-kpi-out-val", `${totOut} <span style='font-size:1rem; color:#94a3b8;'>Unit</span>`);
+        setHTML("aero-kpi-out-sub", `Proporsi: <b>${((totOut / Math.max(1, totVeh)) * 100).toFixed(1)}%</b> dari arus terhitung`);
+        const co2Card = doc.getElementById("aero-kpi-co2-card");
+        if (co2Card) co2Card.style.borderColor = stHex + "55";
+        const co2ValEl = doc.getElementById("aero-kpi-co2-val");
+        if (co2ValEl) {
+            co2ValEl.style.color = stHex;
+            co2ValEl.innerHTML = `${currRate.toFixed(1)} <span style='font-size:0.95rem; color:#94a3b8;'>g/detik</span>`;
+        }
+        setHTML("aero-kpi-co2-sub", `Akumulasi: <b>${Math.round(co2G).toLocaleString("en-US")} g</b> (${co2Kg.toFixed(2)} kg) &bull; <b>${currStatus}</b>`);
+
+        // Panel 3
+        const countsRows = [
+            ["Car", carIn, carOut, carIn + carOut, Math.round(P.efPerKm.car), `${Math.round(P.factors.car)} g`, Math.round((carIn + carOut) * P.factors.car).toLocaleString("en-US")],
+            ["Bus", busIn, busOut, busIn + busOut, Math.round(P.efPerKm.bus), `${Math.round(P.factors.bus)} g`, Math.round((busIn + busOut) * P.factors.bus).toLocaleString("en-US")],
+            ["Truck", truckIn, truckOut, truckIn + truckOut, Math.round(P.efPerKm.truck), `${Math.round(P.factors.truck)} g`, Math.round((truckIn + truckOut) * P.factors.truck).toLocaleString("en-US")],
+        ];
+        setHTML("aero-tbl-counts", buildTableHTML(["Kelas", "IN", "OUT", "Total", "EF/km", `Per ${P.segmentM}m`, "CO₂ (g)"], countsRows));
+        setHTML("aero-chart-bar", renderBarSVG(carIn, carOut, busIn, busOut, truckIn, truckOut));
+        setHTML("aero-log-title", `⏱️ Log Perpotongan Garis (s/d 00:${pad2(clampedSec)})`);
+
+        const rec = evs.slice(-15).reverse().map(e => [
+            e.time, e.track_id, e.class, e.direction, Number(P.factors[e.class] || e.co2_grams || 0).toFixed(1)
+        ]);
+        setHTML(
+            "aero-tbl-log",
+            rec.length
+                ? buildTableHTML(["Detik Video", "Track ID", "Kelas", "Arah", "CO₂ (g)"], rec, 205)
+                : `<div style='color:#94a3b8;font-size:0.82rem;'>Belum ada kendaraan yang melintasi garis hitung hingga detik ini.</div>`
+        );
+
+        // Panel 4
+        setHTML("aero-p4-title", `📈 4. Panel Tren Real-Time Per Detik Video (00:00 – 00:${pad2(clampedSec)}) &mdash; Fluktuasi Karbon & Batas Aman/Bahaya`);
+        if (vis.length > 0) {
+            const nGood = vis.filter(d => d.emission_status === "BAIK").length;
+            const nWarn = vis.filter(d => d.emission_status === "WASPADA").length;
+            const nDanger = vis.filter(d => d.emission_status === "BAHAYA").length;
+            const nTot = vis.length;
+            const peakRow = vis.reduce((a, b) => (b.active_co2_rate_gs > a.active_co2_rate_gs ? b : a), vis[0]);
+            const minRow = vis.reduce((a, b) => (b.active_co2_rate_gs < a.active_co2_rate_gs ? b : a), vis[0]);
+            const avgRate = vis.reduce((s, d) => s + d.active_co2_rate_gs, 0) / nTot;
+
+            setHTML("aero-z-good", `🟢 Zona Baik (≤ ${P.goodLimit.toFixed(0)} g/s): ${nGood} dtk (${Math.round(nGood/nTot*100)}%)`);
+            setHTML("aero-z-warn", `🟡 Zona Waspada (${P.goodLimit.toFixed(0)}–${P.dangerLimit.toFixed(0)} g/s): ${nWarn} dtk (${Math.round(nWarn/nTot*100)}%)`);
+            setHTML("aero-z-danger", `🔴 Zona Bahaya (≥ ${P.dangerLimit.toFixed(0)} g/s): ${nDanger} dtk (${Math.round(nDanger/nTot*100)}%)`);
+            setHTML("aero-z-peak", `🔺 Puncak: ${peakRow.active_co2_rate_gs.toFixed(1)} g/s @ ${peakRow.time_label}`);
+            setHTML("aero-chart-main", renderMainChartSVG(vis));
+            setHTML(
+                "aero-p4-caption",
+                `📉 <b>Terendah:</b> <code>${minRow.active_co2_rate_gs.toFixed(1)} g/s</code> pada <code>${minRow.time_label}</code> | ` +
+                `📈 <b>Tertinggi:</b> <code>${peakRow.active_co2_rate_gs.toFixed(1)} g/s</code> pada <code>${peakRow.time_label}</code> | ` +
+                `⚖️ <b>Rata-rata s/d 00:${pad2(clampedSec)}:</b> <code>${avgRate.toFixed(1)} g/s</code>`
+            );
+            setHTML("aero-chart-active", renderMiniChart(vis, "active"));
+            setHTML("aero-chart-cross", renderMiniChart(vis, "cross"));
+            setHTML("aero-chart-cum", renderMiniChart(vis, "cum"));
+        } else {
+            setHTML("aero-z-good", "🟢 Zona Baik: 0 dtk");
+            setHTML("aero-z-warn", "🟡 Zona Waspada: 0 dtk");
+            setHTML("aero-z-danger", "🔴 Zona Bahaya: 0 dtk");
+            setHTML("aero-z-peak", "🔺 Puncak: 0.0 g/s");
+            setHTML("aero-chart-main", `<div class='aero-alert aero-alert-info'>📊 Data tren dalam kondisi Reset (0). Tekan <b>▶ Live Sync</b> atau <b>⏩ Penuh</b> untuk menampilkan analisis per detik.</div>`);
+            setHTML("aero-p4-caption", "");
+            setHTML("aero-chart-active", "");
+            setHTML("aero-chart-cross", "");
+            setHTML("aero-chart-cum", "");
+        }
+    }
+
+    // Simpan state & renderer terbaru di parent agar survive across Streamlit reruns (mis. ubah slider parameter)
+    window.parent.__aeroRenderFn = function(forceSec, forcePaused, forceReset) {
+        const v = doc.querySelector("video");
+        const sec = forceSec !== undefined ? forceSec : (v ? Math.floor(v.currentTime || 0) : P.scrubTarget);
+        const paused = forcePaused !== undefined ? forcePaused : (v ? v.paused : false);
+        const isReset = forceReset !== undefined ? forceReset : Boolean(window.parent.__aeroIsReset && paused && sec === 0);
+        renderAtSec(sec, paused, isReset);
+    };
+
+    function attachToVideo(tries) {
+        const v = doc.querySelector("video");
+        if (!v) {
+            if (P.isFailed) {
+                renderAtSec(P.scrubTarget, true, false);
+                return;
+            }
+            if (tries > 0) setTimeout(() => attachToVideo(tries - 1), 200);
+            else renderAtSec(P.scrubTarget, true, false);
+            return;
+        }
+
+        if (!v.dataset.aeroBound) {
+            v.dataset.aeroBound = "1";
+            const onVideoEvt = () => {
+                if (!v.paused || v.currentTime >= 0.5) {
+                    window.parent.__aeroIsReset = false;
+                }
+                window.parent.__aeroVideoSnap = { t: v.currentTime || 0, paused: v.paused };
+                if (window.parent.__aeroRenderFn) {
+                    window.parent.__aeroRenderFn(Math.floor(v.currentTime || 0), v.paused, Boolean(window.parent.__aeroIsReset));
+                }
+            };
+            ["timeupdate", "play", "pause", "seeking", "seeked", "loadedmetadata"].forEach(evt => {
+                v.addEventListener(evt, onVideoEvt);
+            });
+            v.addEventListener("ended", () => {
+                if (P.loopPlayback) {
+                    v.currentTime = 0;
+                    v.play().catch(() => {});
+                } else {
+                    onVideoEvt();
+                }
+            });
+        }
+
+        const isNewCmd = window.parent.__aeroAppliedNonce !== P.cmdNonce;
+        if (isNewCmd) {
+            window.parent.__aeroAppliedNonce = P.cmdNonce;
+            if (P.cmd === "RUNNING") {
+                window.parent.__aeroIsReset = false;
+                const applyPlay = () => {
+                    if ((v.currentTime || 0) >= P.maxSec - 0.3) v.currentTime = 0;
+                    v.muted = true;
+                    v.play().catch(() => {});
+                    renderAtSec(Math.floor(v.currentTime || 0), false, false);
+                };
+                if (v.readyState >= 1) applyPlay();
+                else v.addEventListener("loadedmetadata", applyPlay, { once: true });
+            } else if (P.cmd === "PAUSED") {
+                window.parent.__aeroIsReset = false;
+                v.pause();
+                renderAtSec(Math.floor(v.currentTime || 0), true, false);
+            } else if (P.cmd === "COMPLETED") {
+                window.parent.__aeroIsReset = false;
+                const applyFull = () => {
+                    v.pause();
+                    v.currentTime = P.maxSec;
+                    renderAtSec(P.maxSec, true, false);
+                };
+                if (v.readyState >= 1) applyFull();
+                else v.addEventListener("loadedmetadata", applyFull, { once: true });
+            } else if (P.cmd === "RESET") {
+                window.parent.__aeroIsReset = true;
+                v.pause();
+                if (v.readyState >= 1) v.currentTime = 0;
+                renderAtSec(0, true, true);
+            } else if (P.cmd === "SCRUB") {
+                window.parent.__aeroIsReset = false;
+                const applyScrub = () => {
+                    v.currentTime = P.scrubTarget;
+                    renderAtSec(P.scrubTarget, v.paused, false);
+                };
+                if (v.readyState >= 1) applyScrub();
+                else v.addEventListener("loadedmetadata", applyScrub, { once: true });
+            } else {
+                // INIT pertama kali buka web
+                renderAtSec(Math.floor(v.currentTime || 0), v.paused, false);
+            }
+        } else {
+            // Rerun karena slider parameter berubah: pertahankan posisi video & gambar ulang dengan parameter baru
+            const snap = window.parent.__aeroVideoSnap;
+            if (snap && v.readyState >= 1 && Math.abs((v.currentTime || 0) - snap.t) > 0.8) {
+                v.currentTime = snap.t;
+                if (snap.paused) v.pause();
+            }
+            window.parent.__aeroRenderFn();
+        }
+    }
+
+    attachToVideo(15);
+})();
+</script>
+"""
+
+components.html(
+    sync_html_template.replace("__PAYLOAD_JSON__", json.dumps(sync_payload)),
+    height=0,
 )
-
-
-@st.fragment(run_every=1.0 if should_auto_tick else None)
-def sync_live_telemetry() -> None:
-    """Memajukan playhead real-time tiap detik dan memperbarui seluruh panel tanpa mereset video."""
-    if should_auto_tick:
-        elapsed_sec = int(st.session_state.live_anchor_sec) + int(time.time() - st.session_state.live_anchor_ts)
-        if elapsed_sec > max_video_sec:
-            if loop_playback:
-                st.session_state.live_anchor_ts = time.time()
-                st.session_state.live_anchor_sec = 0
-                elapsed_sec = 0
-                st.session_state.video_seek_nonce += 1
-            else:
-                elapsed_sec = max_video_sec
-                st.session_state.engine_status = "COMPLETED"
-                st.session_state.playhead_sec = max_video_sec
-                st.session_state.video_seek_nonce += 1
-                st.rerun()
-        st.session_state.playhead_sec = elapsed_sec
-
-    curr_s = min(int(st.session_state.playhead_sec), max_video_sec)
-    render_all_live_panels(curr_s)
-
-    if st.session_state.get("_applied_js_nonce") != st.session_state.video_seek_nonce:
-        st.session_state._applied_js_nonce = st.session_state.video_seek_nonce
-        is_running_js = "true" if st.session_state.engine_status == "RUNNING" else "false"
-        nonce_val = int(st.session_state.video_seek_nonce)
-        with slot_js_sync.container():
-            components.html(
-                f"""
-                <script>
-                (function() {{
-                    const target = {curr_s};
-                    const shouldPlay = {is_running_js};
-                    const nonce = {nonce_val};
-                    if (window.parent.__aeroNonce === nonce) return;
-                    window.parent.__aeroNonce = nonce;
-                    function syncVideo(tries) {{
-                        try {{
-                            const v = window.parent.document.querySelector('video');
-                            if (!v) {{
-                                if (tries > 0) setTimeout(() => syncVideo(tries - 1), 250);
-                                return;
-                            }}
-                            const apply = () => {{
-                                if (Math.abs((v.currentTime || 0) - target) > 1.2 || !shouldPlay) {{
-                                    v.currentTime = target;
-                                }}
-                                if (shouldPlay) {{
-                                    v.muted = true;
-                                    v.play().catch(() => {{}});
-                                }} else {{
-                                    v.pause();
-                                }}
-                            }};
-                            if (v.readyState >= 1) apply();
-                            else v.addEventListener('loadedmetadata', apply, {{ once: true }});
-                        }} catch (e) {{}}
-                    }}
-                    syncVideo(12);
-                }})();
-                </script>
-                """,
-                height=0,
-            )
-
-
-sync_live_telemetry()
