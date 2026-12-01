@@ -11,6 +11,7 @@ import tempfile
 import pandas as pd
 import streamlit as st
 import altair as alt
+import streamlit.components.v1 as components
 
 # Konfigurasi Halaman Penuh
 st.set_page_config(
@@ -220,11 +221,17 @@ SETTINGS_FILE = "operator_settings.json"
 DEFAULT_EF_PER_KM = {"car": 200.0, "bus": 1000.0, "truck": 1500.0}
 
 if "engine_status" not in st.session_state:
-    st.session_state.engine_status = "COMPLETED"  # Default tampilkan penuh agar semua tren langsung terlihat
+    st.session_state.engine_status = "RUNNING"  # Default langsung Live Real-Time sinkron dengan video
 if "manual_reset" not in st.session_state:
     st.session_state.manual_reset = False
 if "playhead_sec" not in st.session_state:
-    st.session_state.playhead_sec = None
+    st.session_state.playhead_sec = 0
+if "live_anchor_ts" not in st.session_state:
+    st.session_state.live_anchor_ts = time.time()
+if "live_anchor_sec" not in st.session_state:
+    st.session_state.live_anchor_sec = 0
+if "video_seek_nonce" not in st.session_state:
+    st.session_state.video_seek_nonce = 1
 if "custom_state" not in st.session_state:
     st.session_state.custom_state = None
 if "custom_video_path" not in st.session_state:
@@ -419,8 +426,11 @@ with st.sidebar:
                         st.session_state.custom_video_path = (
                             out_browser if os.path.exists(out_browser) else out_vid
                         )
-                        st.session_state.playhead_sec = None
-                        st.session_state.engine_status = "COMPLETED"
+                        st.session_state.playhead_sec = 0
+                        st.session_state.live_anchor_sec = 0
+                        st.session_state.live_anchor_ts = time.time()
+                        st.session_state.engine_status = "RUNNING"
+                        st.session_state.video_seek_nonce += 1
                         st.success("Inferensi video unggahan selesai!")
                     except Exception as exc:
                         st.error(f"Gagal memproses video: {exc}")
@@ -484,10 +494,10 @@ with st.sidebar:
     st.markdown("#### ⚡ Kontrol Pemutaran Real-Time")
     c_b1, c_b2 = st.columns(2)
     c_b3, c_b4 = st.columns(2)
-    play_clicked = c_b1.button("▶ Live", width="stretch")
-    pause_clicked = c_b2.button("⏸ Pause", width="stretch")
-    full_clicked = c_b3.button("⏩ Penuh", width="stretch")
-    reset_clicked = c_b4.button("🔄 Reset", width="stretch")
+    play_clicked = c_b1.button("▶ Live", key="sb_play", width="stretch")
+    pause_clicked = c_b2.button("⏸ Pause", key="sb_pause", width="stretch")
+    full_clicked = c_b3.button("⏩ Penuh", key="sb_full", width="stretch")
+    reset_clicked = c_b4.button("🔄 Reset", key="sb_reset", width="stretch")
 
     loop_playback = st.checkbox("🔁 Ulangi otomatis setelah akhir video", value=True)
 
@@ -503,90 +513,71 @@ raw_timeline = raw_state.get("per_second_timeline", [])
 max_video_sec = int(raw_timeline[-1]["second"]) if raw_timeline else 47
 
 if st.session_state.playhead_sec is None:
-    st.session_state.playhead_sec = max_video_sec
+    st.session_state.playhead_sec = 0
+
+
+def apply_playback_command(cmd: str) -> None:
+    """Mengubah mode pemutaran real-time dan memicu sinkronisasi video player."""
+    st.session_state.manual_reset = False
+    if cmd == "RUNNING":
+        if int(st.session_state.playhead_sec) >= max_video_sec:
+            st.session_state.playhead_sec = 0
+        st.session_state.engine_status = "RUNNING"
+        st.session_state.live_anchor_sec = int(st.session_state.playhead_sec)
+        st.session_state.live_anchor_ts = time.time()
+    elif cmd == "PAUSED":
+        st.session_state.engine_status = "PAUSED"
+        st.session_state.live_anchor_sec = int(st.session_state.playhead_sec)
+    elif cmd == "COMPLETED":
+        st.session_state.engine_status = "COMPLETED"
+        st.session_state.playhead_sec = max_video_sec
+        st.session_state.live_anchor_sec = max_video_sec
+    elif cmd == "RESET":
+        st.session_state.engine_status = "RESET"
+        st.session_state.manual_reset = True
+        st.session_state.playhead_sec = 0
+        st.session_state.live_anchor_sec = 0
+    st.session_state.video_seek_nonce += 1
+
 
 if play_clicked:
-    st.session_state.engine_status = "RUNNING"
-    st.session_state.manual_reset = False
-    if st.session_state.playhead_sec >= max_video_sec:
-        st.session_state.playhead_sec = 0
+    apply_playback_command("RUNNING")
 elif pause_clicked:
-    st.session_state.engine_status = "PAUSED"
-    st.session_state.manual_reset = False
+    apply_playback_command("PAUSED")
 elif full_clicked:
-    st.session_state.engine_status = "COMPLETED"
-    st.session_state.manual_reset = False
-    st.session_state.playhead_sec = max_video_sec
+    apply_playback_command("COMPLETED")
 elif reset_clicked:
-    st.session_state.engine_status = "RESET"
-    st.session_state.manual_reset = True
-    st.session_state.playhead_sec = 0
+    apply_playback_command("RESET")
 
 # Scrubber interaktif di sidebar untuk lompat ke detik mana saja
 with st.sidebar:
     if raw_timeline and not st.session_state.manual_reset:
+        shown_scrub_default = min(int(st.session_state.playhead_sec), max_video_sec)
         scrub_val = st.slider(
             "🎞️ Detik Observasi Video (Scrubber):",
             min_value=0,
             max_value=max_video_sec,
-            value=min(int(st.session_state.playhead_sec), max_video_sec),
+            value=shown_scrub_default,
             step=1,
-            help="Geser untuk mencocokkan angka & emisi dashboard dengan detik tertentu pada video.",
+            help="Geser untuk melompat ke detik tertentu sekaligus menyinkronkan video & seluruh panel.",
         )
-        if scrub_val != st.session_state.playhead_sec and st.session_state.engine_status != "RUNNING":
+        prev_scrub = st.session_state.get("_last_scrub_val", shown_scrub_default)
+        if scrub_val != prev_scrub:
             st.session_state.playhead_sec = scrub_val
+            st.session_state.live_anchor_sec = scrub_val
+            st.session_state.live_anchor_ts = time.time()
+            st.session_state.video_seek_nonce += 1
+        st.session_state._last_scrub_val = scrub_val
 
-    # Simpan pengaturan operator
-    try:
-        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    "source": selected_source,
-                    "model": selected_model,
-                    "line_y": line_y,
-                    "segment_m": segment_m,
-                    "traversal_sec": traversal_sec,
-                    "good_threshold_gs": good_threshold_gs,
-                    "danger_threshold_gs": danger_threshold_gs,
-                    "command": st.session_state.engine_status,
-                    "playhead_sec": st.session_state.playhead_sec,
-                    "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-                },
-                f,
-                indent=2,
-            )
-    except Exception:
-        pass
-
-    # Badge status kontrol
-    if st.session_state.engine_status == "RUNNING":
-        st.markdown(
-            f"<div class='metric-badge badge-green' style='width:100%; text-align:center;'>● LIVE STREAMING: 00:{st.session_state.playhead_sec:02d} / 00:{max_video_sec:02d}</div>",
-            unsafe_allow_html=True,
-        )
-    elif st.session_state.engine_status == "PAUSED":
-        st.markdown(
-            f"<div class='metric-badge badge-amber' style='width:100%; text-align:center;'>❚❚ PAUSED AT: 00:{st.session_state.playhead_sec:02d}</div>",
-            unsafe_allow_html=True,
-        )
-    elif st.session_state.engine_status == "RESET":
-        st.markdown(
-            "<div class='metric-badge badge-red' style='width:100%; text-align:center;'>⟳ METRICS RESET (0)</div>",
-            unsafe_allow_html=True,
-        )
-    else:
-        st.markdown(
-            f"<div class='metric-badge badge-blue' style='width:100%; text-align:center;'>✓ FULL OBSERVATION: 00:{max_video_sec:02d}</div>",
-            unsafe_allow_html=True,
-        )
+    slot_sidebar_badge = st.empty()
 
     st.divider()
     st.markdown(
         """
     <div style='font-size:0.75rem; color:#64748b;'>
         <b>Panduan Kontrol:</b><br>
-        • <b>▶ Live:</b> Memutar telemetri real-time detik demi detik sesuai video.<br>
-        • <b>⏸ Pause:</b> Menghentikan playhead di detik aktif.<br>
+        • <b>▶ Live:</b> Memutar video & seluruh panel sinkron detik demi detik.<br>
+        • <b>⏸ Pause:</b> Menghentikan video & panel pada detik aktif.<br>
         • <b>⏩ Penuh:</b> Menampilkan ringkasan penuh 00:00–00:47.<br>
         • <b>🔄 Reset:</b> Mengosongkan semua kalkulator ke angka 0.
     </div>
@@ -599,214 +590,94 @@ df_full, active_factors = recompute_timeline_with_params(
     raw_timeline, segment_m, traversal_sec, good_threshold_gs, danger_threshold_gs
 )
 
-current_sec = int(st.session_state.playhead_sec)
 
-if st.session_state.manual_reset or df_full.empty:
-    df_visible = df_full.iloc[0:0].copy()
-    curr_rate_gs = 0.0
-    curr_status = "BAIK"
-    total_vehicles = 0
-    total_in = 0
-    total_out = 0
-    co2_g = 0.0
-    co2_kg = 0.0
-    car_in = car_out = bus_in = bus_out = truck_in = truck_out = 0
-    recent_events = []
-else:
-    df_visible = df_full[df_full["second"] <= current_sec].copy()
-    latest_row = df_visible.iloc[-1]
-    curr_rate_gs = float(latest_row["active_co2_rate_gs"])
-    curr_status = str(latest_row["emission_status"])
-    co2_g = float(latest_row["cum_co2_grams"])
-    co2_kg = float(latest_row["cum_co2_kg"])
+def compute_snapshot_metrics(sec: int) -> dict:
+    """Menghitung metrik agregasi & status zona emisi tepat pada detik observasi ke-sec."""
+    if st.session_state.manual_reset or df_full.empty:
+        return {
+            "df_visible": df_full.iloc[0:0].copy(),
+            "curr_rate_gs": 0.0,
+            "curr_status": "BAIK",
+            "total_vehicles": 0,
+            "total_in": 0,
+            "total_out": 0,
+            "co2_g": 0.0,
+            "co2_kg": 0.0,
+            "car_in": 0,
+            "car_out": 0,
+            "bus_in": 0,
+            "bus_out": 0,
+            "truck_in": 0,
+            "truck_out": 0,
+            "recent_events": [],
+        }
 
+    df_vis = df_full[df_full["second"] <= sec].copy()
+    latest = df_vis.iloc[-1]
     all_events = raw_state.get("all_events") or raw_state.get("recent_events") or []
-    filtered_events = [ev for ev in all_events if int(ev.get("second", 0)) <= current_sec]
+    filtered_ev = [ev for ev in all_events if int(ev.get("second", 0)) <= sec]
 
-    car_in = sum(1 for e in filtered_events if e["class"] == "car" and e["direction"] == "IN")
-    car_out = sum(1 for e in filtered_events if e["class"] == "car" and e["direction"] == "OUT")
-    bus_in = sum(1 for e in filtered_events if e["class"] == "bus" and e["direction"] == "IN")
-    bus_out = sum(1 for e in filtered_events if e["class"] == "bus" and e["direction"] == "OUT")
-    truck_in = sum(1 for e in filtered_events if e["class"] == "truck" and e["direction"] == "IN")
-    truck_out = sum(1 for e in filtered_events if e["class"] == "truck" and e["direction"] == "OUT")
+    c_in = sum(1 for e in filtered_ev if e["class"] == "car" and e["direction"] == "IN")
+    c_out = sum(1 for e in filtered_ev if e["class"] == "car" and e["direction"] == "OUT")
+    b_in = sum(1 for e in filtered_ev if e["class"] == "bus" and e["direction"] == "IN")
+    b_out = sum(1 for e in filtered_ev if e["class"] == "bus" and e["direction"] == "OUT")
+    t_in = sum(1 for e in filtered_ev if e["class"] == "truck" and e["direction"] == "IN")
+    t_out = sum(1 for e in filtered_ev if e["class"] == "truck" and e["direction"] == "OUT")
+    tot_in = c_in + b_in + t_in
+    tot_out = c_out + b_out + t_out
 
-    total_in = car_in + bus_in + truck_in
-    total_out = car_out + bus_out + truck_out
-    total_vehicles = total_in + total_out
-
-    # Perbarui co2_grams per event sesuai faktor segmen aktif saat ini
-    recent_events = []
-    for ev in reversed(filtered_events[-15:]):
+    rec_ev = []
+    for ev in reversed(filtered_ev[-15:]):
         ev_copy = dict(ev)
         ev_copy["co2_grams"] = active_factors.get(ev["class"], 0.0)
-        recent_events.append(ev_copy)
+        rec_ev.append(ev_copy)
 
-status_meta = {
+    return {
+        "df_visible": df_vis,
+        "curr_rate_gs": float(latest["active_co2_rate_gs"]),
+        "curr_status": str(latest["emission_status"]),
+        "total_vehicles": tot_in + tot_out,
+        "total_in": tot_in,
+        "total_out": tot_out,
+        "co2_g": float(latest["cum_co2_grams"]),
+        "co2_kg": float(latest["cum_co2_kg"]),
+        "car_in": c_in,
+        "car_out": c_out,
+        "bus_in": b_in,
+        "bus_out": b_out,
+        "truck_in": t_in,
+        "truck_out": t_out,
+        "recent_events": rec_ev,
+    }
+
+
+STATUS_META = {
     "BAIK": ("🟢 STATUS EMISI: BAIK / AMAN", "badge-green", "#34d399"),
     "WASPADA": ("🟡 STATUS EMISI: WASPADA / SEDANG", "badge-amber", "#fbbf24"),
     "BAHAYA": ("🔴 STATUS EMISI: BAHAYA / TINGGI", "badge-red", "#f87171"),
 }
-status_text, status_badge_cls, status_hex = status_meta.get(curr_status, status_meta["BAIK"])
 
-# ==========================================
-# HEADER: COMMAND CENTER
-# ==========================================
-st.markdown(
-    f"""
-<div class='header-box'>
-    <div style='display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem;'>
-        <div>
-            <div class='title-text'>AeroTraffic-Vision Command Center</div>
-            <div class='subtitle-text'>Sistem Cerdas Pemantauan Lalu Lintas Multi-Kelas & Fluktuasi Emisi CO₂ Real-Time (YOLOv8 + ByteTrack)</div>
-        </div>
-        <div style='display:flex; gap:0.5rem; flex-wrap:wrap;'>
-            <span class='metric-badge badge-blue'>🎥 CAM-01: OBSERVASI 00:{current_sec:02d} / 00:{max_video_sec:02d}</span>
-            <span class='metric-badge badge-purple'>⚙️ WORKER TERPISAH (ASYNC)</span>
-            <span class='metric-badge {status_badge_cls}'>{status_text}</span>
-        </div>
-    </div>
-</div>
-""",
-    unsafe_allow_html=True,
-)
+# Slot dinamis yang diperbarui fragment setiap 1 detik TANPA mereset pemutar video
+slot_header_kpi = st.empty()
 
-# ==========================================
-# PANEL 1: QUALITY & HEALTH INDICATORS
-# ==========================================
-q_col1, q_col2, q_col3, q_col4 = st.columns(4)
-
-with q_col1:
-    cam_status_label = "FAILED / DISCONNECTED" if is_camera_failed else raw_state.get("camera_status", "ONLINE / STREAMING")
-    badge_style = "badge-red" if is_camera_failed else "badge-green"
-    icon = "🔴" if is_camera_failed else "🟢"
-    st.markdown(
-        f"""
-    <div class='metric-card'>
-        <div class='metric-title'>Status Kamera Observasi</div>
-        <div style='font-size:1.25rem; font-weight:700; color:#f8fafc;'>{icon} {cam_status_label}</div>
-        <div class='metric-badge {badge_style}'>{'Uji Penanganan Gagal Aktif' if is_camera_failed else 'Frame Capture Stabil'}</div>
-    </div>
-    """,
-        unsafe_allow_html=True,
-    )
-
-with q_col2:
-    fps_val = 0.0 if (is_camera_failed or st.session_state.engine_status == "PAUSED") else raw_state.get("processing_fps", 16.9)
-    st.markdown(
-        f"""
-    <div class='metric-card'>
-        <div class='metric-title'>Processing Speed (AI Worker)</div>
-        <div class='metric-val'>{fps_val} <span style='font-size:1rem; color:#94a3b8;'>FPS</span></div>
-        <div class='metric-badge badge-blue'>Real-Time Edge Inference</div>
-    </div>
-    """,
-        unsafe_allow_html=True,
-    )
-
-with q_col3:
-    st.markdown(
-        """
-    <div class='metric-card'>
-        <div class='metric-title'>Display / Interface Latency</div>
-        <div class='metric-val'>42 <span style='font-size:1rem; color:#94a3b8;'>ms</span></div>
-        <div class='metric-badge badge-purple'>Zero UI Freeze (Async)</div>
-    </div>
-    """,
-        unsafe_allow_html=True,
-    )
-
-with q_col4:
-    active_model_name = raw_state.get("active_model", "yolov8n.pt")
-    st.markdown(
-        f"""
-    <div class='metric-card'>
-        <div class='metric-title'>Model Weights Aktif</div>
-        <div class='metric-val' style='font-size:1.25rem;'>{active_model_name}</div>
-        <div class='metric-badge badge-amber'>YOLOv8 + ByteTrack (3 Kelas)</div>
-    </div>
-    """,
-        unsafe_allow_html=True,
-    )
-
-st.write("")
-
-if is_camera_failed:
-    st.error(
-        "⚠️ **Peringatan Sistem (Handling a Failed Source):** Aliran RTSP kamera terputus! AI Worker menghentikan pembacaan secara aman tanpa menyebabkan dashboard macet (*Graceful Degradation*)."
-    )
-elif st.session_state.engine_status == "PAUSED":
-    st.warning(f"⏸️ **Sistem Dijeda (Paused):** Playhead dikunci pada detik `00:{current_sec:02d}`.")
-elif not is_camera_failed and curr_status == "BAHAYA" and not st.session_state.manual_reset:
-    st.error(
-        f"🚨 **PERINGATAN EMISI BAHAYA (Detik 00:{current_sec:02d}):** Laju jejak karbon mencapai **{curr_rate_gs:.1f} g CO₂/detik**, melewati ambang batas bahaya (`≥ {danger_threshold_gs:.0f} g/detik`) akibat lonjakan kepadatan kendaraan / armada berat!"
-    )
-
-# ==========================================
-# KPI METRICS: AGREGASI & LAJU KARBON REAL-TIME
-# ==========================================
-kpi1, kpi2, kpi3, kpi4 = st.columns(4)
-
-with kpi1:
-    st.markdown(
-        f"""
-    <div class='metric-card'>
-        <div class='metric-title'>🚗 Total Kendaraan Terhitung</div>
-        <div class='metric-val'>{total_vehicles} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
-        <div style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>s/d Detik <b>00:{current_sec:02d}</b> ({raw_state.get('total_frames', 1192)} Frame Total)</div>
-    </div>
-    """,
-        unsafe_allow_html=True,
-    )
-
-with kpi2:
-    st.markdown(
-        f"""
-    <div class='metric-card'>
-        <div class='metric-title'>⬇️ Arus Masuk (Inflow / B→A)</div>
-        <div class='metric-val' style='color:#38bdf8;'>{total_in} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
-        <div style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>Proporsi: <b>{(total_in / max(1, total_vehicles) * 100):.1f}%</b> dari arus terhitung</div>
-    </div>
-    """,
-        unsafe_allow_html=True,
-    )
-
-with kpi3:
-    st.markdown(
-        f"""
-    <div class='metric-card'>
-        <div class='metric-title'>⬆️ Arus Keluar (Outflow / A→B)</div>
-        <div class='metric-val' style='color:#818cf8;'>{total_out} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
-        <div style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>Proporsi: <b>{(total_out / max(1, total_vehicles) * 100):.1f}%</b> dari arus terhitung</div>
-    </div>
-    """,
-        unsafe_allow_html=True,
-    )
-
-with kpi4:
-    st.markdown(
-        f"""
-    <div class='metric-card' style='border-color:{status_hex}55;'>
-        <div class='metric-title'>🌱 Laju & Jejak Karbon (CO₂)</div>
-        <div class='metric-val' style='color:{status_hex};'>{curr_rate_gs:.1f} <span style='font-size:0.95rem; color:#94a3b8;'>g/detik</span></div>
-        <div style='color:#cbd5e1; font-size:0.78rem; margin-top:0.25rem;'>Akumulasi: <b>{co2_g:,.0f} g</b> ({co2_kg:.2f} kg) &bull; <b>{curr_status}</b></div>
-    </div>
-    """,
-        unsafe_allow_html=True,
-    )
-
-st.write("")
-
-# ==========================================
-# MAIN CONTENT: PANEL VIDEO & PANEL SUMMARY
-# ==========================================
 col_video, col_summary = st.columns([1.08, 1.07])
 
-# ----------------- PANEL 2: VIDEO -----------------
+# ----------------- PANEL 2: VIDEO (STATIS AGAR TIDAK TER-RESET TIAP DETIK) -----------------
 with col_video:
     st.markdown(
         "<div class='section-header'><span>📹 2. Panel Video Beranotasi (Annotated Stream)</span></div>",
         unsafe_allow_html=True,
     )
+
+    vc1, vc2, vc3, vc4 = st.columns(4)
+    if vc1.button("▶ Live Sync", key="pv_play", width="stretch"):
+        apply_playback_command("RUNNING")
+    if vc2.button("⏸ Pause", key="pv_pause", width="stretch"):
+        apply_playback_command("PAUSED")
+    if vc3.button("⏩ Penuh", key="pv_full", width="stretch"):
+        apply_playback_command("COMPLETED")
+    if vc4.button("🔄 Reset", key="pv_reset", width="stretch"):
+        apply_playback_command("RESET")
 
     if is_upload_mode and st.session_state.custom_video_path and os.path.exists(st.session_state.custom_video_path):
         playable_video = st.session_state.custom_video_path
@@ -818,7 +689,11 @@ with col_video:
         )
 
     if playable_video and not is_camera_failed:
-        st.video(playable_video)
+        st.video(
+            playable_video,
+            autoplay=(st.session_state.engine_status == "RUNNING"),
+            muted=True,
+        )
         st.caption(
             f"📍 **Counting Line:** X=50–1380 px, Y={line_y} px | "
             "**Legenda:** [Hijau = Terhitung] [Biru = Car] [Ungu = Bus] [Oranye = Truck] [Titik Merah = Bottom-Center]"
@@ -835,314 +710,447 @@ with col_video:
         """
         )
 
-# ----------------- PANEL 3: SUMMARY & CHARTS -----------------
 with col_summary:
-    st.markdown(
-        "<div class='section-header'><span>📊 3. Panel Ringkasan Agregasi & Distribusi Emisi</span></div>",
-        unsafe_allow_html=True,
-    )
+    slot_summary = st.empty()
 
-    df_counts = pd.DataFrame(
-        [
-            {
-                "Kelas": "Car",
-                "IN": car_in,
-                "OUT": car_out,
-                "Total": car_in + car_out,
-                "EF/km": f"{DEFAULT_EF_PER_KM['car']:.0f}",
-                f"Per {segment_m}m": f"{active_factors['car']:.0f} g",
-                "CO₂ (g)": f"{(car_in + car_out) * active_factors['car']:,.0f}",
-            },
-            {
-                "Kelas": "Bus",
-                "IN": bus_in,
-                "OUT": bus_out,
-                "Total": bus_in + bus_out,
-                "EF/km": f"{DEFAULT_EF_PER_KM['bus']:.0f}",
-                f"Per {segment_m}m": f"{active_factors['bus']:.0f} g",
-                "CO₂ (g)": f"{(bus_in + bus_out) * active_factors['bus']:,.0f}",
-            },
-            {
-                "Kelas": "Truck",
-                "IN": truck_in,
-                "OUT": truck_out,
-                "Total": truck_in + truck_out,
-                "EF/km": f"{DEFAULT_EF_PER_KM['truck']:.0f}",
-                f"Per {segment_m}m": f"{active_factors['truck']:.0f} g",
-                "CO₂ (g)": f"{(truck_in + truck_out) * active_factors['truck']:,.0f}",
-            },
+slot_panel4 = st.empty()
+slot_js_sync = st.empty()
+
+
+def render_all_live_panels(sec: int) -> None:
+    """Merender ulang seluruh metrik, tabel, dan grafik real-time untuk detik ke-sec."""
+    m = compute_snapshot_metrics(sec)
+    df_visible = m["df_visible"]
+    curr_rate_gs = m["curr_rate_gs"]
+    curr_status = m["curr_status"]
+    total_vehicles = m["total_vehicles"]
+    total_in = m["total_in"]
+    total_out = m["total_out"]
+    co2_g = m["co2_g"]
+    co2_kg = m["co2_kg"]
+    car_in, car_out = m["car_in"], m["car_out"]
+    bus_in, bus_out = m["bus_in"], m["bus_out"]
+    truck_in, truck_out = m["truck_in"], m["truck_out"]
+    recent_events = m["recent_events"]
+    status_text, status_badge_cls, status_hex = STATUS_META.get(curr_status, STATUS_META["BAIK"])
+
+    with slot_sidebar_badge.container():
+        if st.session_state.engine_status == "RUNNING":
+            st.markdown(
+                f"<div class='metric-badge badge-green' style='width:100%; text-align:center;'>● LIVE SYNC: 00:{sec:02d} / 00:{max_video_sec:02d}</div>",
+                unsafe_allow_html=True,
+            )
+        elif st.session_state.engine_status == "PAUSED":
+            st.markdown(
+                f"<div class='metric-badge badge-amber' style='width:100%; text-align:center;'>❚❚ PAUSED AT: 00:{sec:02d}</div>",
+                unsafe_allow_html=True,
+            )
+        elif st.session_state.engine_status == "RESET":
+            st.markdown(
+                "<div class='metric-badge badge-red' style='width:100%; text-align:center;'>⟳ METRICS RESET (0)</div>",
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                f"<div class='metric-badge badge-blue' style='width:100%; text-align:center;'>✓ FULL OBSERVATION: 00:{max_video_sec:02d}</div>",
+                unsafe_allow_html=True,
+            )
+
+    with slot_header_kpi.container():
+        st.markdown(
+            f"""
+        <div class='header-box'>
+            <div style='display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:0.6rem;'>
+                <div>
+                    <div class='title-text'>AeroTraffic-Vision Command Center</div>
+                    <div class='subtitle-text'>Sistem Cerdas Pemantauan Lalu Lintas Multi-Kelas & Fluktuasi Emisi CO₂ Real-Time (YOLOv8 + ByteTrack)</div>
+                </div>
+                <div style='display:flex; gap:0.5rem; flex-wrap:wrap;'>
+                    <span class='metric-badge badge-blue'>🎥 CAM-01: OBSERVASI 00:{sec:02d} / 00:{max_video_sec:02d}</span>
+                    <span class='metric-badge badge-purple'>⚙️ WORKER TERPISAH (ASYNC)</span>
+                    <span class='metric-badge {status_badge_cls}'>{status_text}</span>
+                </div>
+            </div>
+        </div>
+        """,
+            unsafe_allow_html=True,
+        )
+
+        q_col1, q_col2, q_col3, q_col4 = st.columns(4)
+        with q_col1:
+            cam_status_label = "FAILED / DISCONNECTED" if is_camera_failed else raw_state.get("camera_status", "ONLINE / STREAMING")
+            badge_style = "badge-red" if is_camera_failed else "badge-green"
+            icon = "🔴" if is_camera_failed else "🟢"
+            st.markdown(
+                f"""
+            <div class='metric-card'>
+                <div class='metric-title'>Status Kamera Observasi</div>
+                <div style='font-size:1.25rem; font-weight:700; color:#f8fafc;'>{icon} {cam_status_label}</div>
+                <div class='metric-badge {badge_style}'>{'Uji Penanganan Gagal Aktif' if is_camera_failed else 'Frame Capture Stabil'}</div>
+            </div>
+            """,
+                unsafe_allow_html=True,
+            )
+        with q_col2:
+            fps_val = 0.0 if (is_camera_failed or st.session_state.engine_status == "PAUSED") else raw_state.get("processing_fps", 16.9)
+            st.markdown(
+                f"""
+            <div class='metric-card'>
+                <div class='metric-title'>Processing Speed (AI Worker)</div>
+                <div class='metric-val'>{fps_val} <span style='font-size:1rem; color:#94a3b8;'>FPS</span></div>
+                <div class='metric-badge badge-blue'>Real-Time Edge Inference</div>
+            </div>
+            """,
+                unsafe_allow_html=True,
+            )
+        with q_col3:
+            st.markdown(
+                """
+            <div class='metric-card'>
+                <div class='metric-title'>Display / Interface Latency</div>
+                <div class='metric-val'>42 <span style='font-size:1rem; color:#94a3b8;'>ms</span></div>
+                <div class='metric-badge badge-purple'>Zero UI Freeze (Async)</div>
+            </div>
+            """,
+                unsafe_allow_html=True,
+            )
+        with q_col4:
+            active_model_name = raw_state.get("active_model", "yolov8n.pt")
+            st.markdown(
+                f"""
+            <div class='metric-card'>
+                <div class='metric-title'>Model Weights Aktif</div>
+                <div class='metric-val' style='font-size:1.25rem;'>{active_model_name}</div>
+                <div class='metric-badge badge-amber'>YOLOv8 + ByteTrack (3 Kelas)</div>
+            </div>
+            """,
+                unsafe_allow_html=True,
+            )
+
+        st.write("")
+        if is_camera_failed:
+            st.error(
+                "⚠️ **Peringatan Sistem (Handling a Failed Source):** Aliran RTSP kamera terputus! AI Worker menghentikan pembacaan secara aman tanpa menyebabkan dashboard macet (*Graceful Degradation*)."
+            )
+        elif st.session_state.engine_status == "PAUSED":
+            st.warning(f"⏸️ **Sistem Dijeda (Paused):** Playhead dikunci pada detik `00:{sec:02d}`.")
+        elif not is_camera_failed and curr_status == "BAHAYA" and not st.session_state.manual_reset:
+            st.error(
+                f"🚨 **PERINGATAN EMISI BAHAYA (Detik 00:{sec:02d}):** Laju jejak karbon mencapai **{curr_rate_gs:.1f} g CO₂/detik**, melewati ambang batas bahaya (`≥ {danger_threshold_gs:.0f} g/detik`) akibat lonjakan kepadatan kendaraan / armada berat!"
+            )
+
+        kpi1, kpi2, kpi3, kpi4 = st.columns(4)
+        with kpi1:
+            st.markdown(
+                f"""
+            <div class='metric-card'>
+                <div class='metric-title'>🚗 Total Kendaraan Terhitung</div>
+                <div class='metric-val'>{total_vehicles} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
+                <div style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>s/d Detik <b>00:{sec:02d}</b> ({raw_state.get('total_frames', 1192)} Frame Total)</div>
+            </div>
+            """,
+                unsafe_allow_html=True,
+            )
+        with kpi2:
+            st.markdown(
+                f"""
+            <div class='metric-card'>
+                <div class='metric-title'>⬇️ Arus Masuk (Inflow / B→A)</div>
+                <div class='metric-val' style='color:#38bdf8;'>{total_in} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
+                <div style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>Proporsi: <b>{(total_in / max(1, total_vehicles) * 100):.1f}%</b> dari arus terhitung</div>
+            </div>
+            """,
+                unsafe_allow_html=True,
+            )
+        with kpi3:
+            st.markdown(
+                f"""
+            <div class='metric-card'>
+                <div class='metric-title'>⬆️ Arus Keluar (Outflow / A→B)</div>
+                <div class='metric-val' style='color:#818cf8;'>{total_out} <span style='font-size:1rem; color:#94a3b8;'>Unit</span></div>
+                <div style='color:#94a3b8; font-size:0.78rem; margin-top:0.3rem;'>Proporsi: <b>{(total_out / max(1, total_vehicles) * 100):.1f}%</b> dari arus terhitung</div>
+            </div>
+            """,
+                unsafe_allow_html=True,
+            )
+        with kpi4:
+            st.markdown(
+                f"""
+            <div class='metric-card' style='border-color:{status_hex}55;'>
+                <div class='metric-title'>🌱 Laju & Jejak Karbon (CO₂)</div>
+                <div class='metric-val' style='color:{status_hex};'>{curr_rate_gs:.1f} <span style='font-size:0.95rem; color:#94a3b8;'>g/detik</span></div>
+                <div style='color:#cbd5e1; font-size:0.78rem; margin-top:0.25rem;'>Akumulasi: <b>{co2_g:,.0f} g</b> ({co2_kg:.2f} kg) &bull; <b>{curr_status}</b></div>
+            </div>
+            """,
+                unsafe_allow_html=True,
+            )
+        st.write("")
+
+    with slot_summary.container():
+        st.markdown(
+            "<div class='section-header'><span>📊 3. Panel Ringkasan Agregasi & Distribusi Emisi</span></div>",
+            unsafe_allow_html=True,
+        )
+        df_counts = pd.DataFrame(
+            [
+                {
+                    "Kelas": "Car",
+                    "IN": car_in,
+                    "OUT": car_out,
+                    "Total": car_in + car_out,
+                    "EF/km": f"{DEFAULT_EF_PER_KM['car']:.0f}",
+                    f"Per {segment_m}m": f"{active_factors['car']:.0f} g",
+                    "CO₂ (g)": f"{(car_in + car_out) * active_factors['car']:,.0f}",
+                },
+                {
+                    "Kelas": "Bus",
+                    "IN": bus_in,
+                    "OUT": bus_out,
+                    "Total": bus_in + bus_out,
+                    "EF/km": f"{DEFAULT_EF_PER_KM['bus']:.0f}",
+                    f"Per {segment_m}m": f"{active_factors['bus']:.0f} g",
+                    "CO₂ (g)": f"{(bus_in + bus_out) * active_factors['bus']:,.0f}",
+                },
+                {
+                    "Kelas": "Truck",
+                    "IN": truck_in,
+                    "OUT": truck_out,
+                    "Total": truck_in + truck_out,
+                    "EF/km": f"{DEFAULT_EF_PER_KM['truck']:.0f}",
+                    f"Per {segment_m}m": f"{active_factors['truck']:.0f} g",
+                    "CO₂ (g)": f"{(truck_in + truck_out) * active_factors['truck']:,.0f}",
+                },
+            ]
+        )
+        render_dark_table(df_counts)
+
+        bar_rows = [
+            {"Kelas": "Car", "Arah": "IN", "Jumlah": car_in},
+            {"Kelas": "Car", "Arah": "OUT", "Jumlah": car_out},
+            {"Kelas": "Bus", "Arah": "IN", "Jumlah": bus_in},
+            {"Kelas": "Bus", "Arah": "OUT", "Jumlah": bus_out},
+            {"Kelas": "Truck", "Arah": "IN", "Jumlah": truck_in},
+            {"Kelas": "Truck", "Arah": "OUT", "Jumlah": truck_out},
         ]
-    )
-    render_dark_table(df_counts)
-
-    # Bar chart distribusi arah IN vs OUT untuk semua 3 kelas
-    bar_rows = [
-        {"Kelas": "Car", "Arah": "IN", "Jumlah": car_in},
-        {"Kelas": "Car", "Arah": "OUT", "Jumlah": car_out},
-        {"Kelas": "Bus", "Arah": "IN", "Jumlah": bus_in},
-        {"Kelas": "Bus", "Arah": "OUT", "Jumlah": bus_out},
-        {"Kelas": "Truck", "Arah": "IN", "Jumlah": truck_in},
-        {"Kelas": "Truck", "Arah": "OUT", "Jumlah": truck_out},
-    ]
-    df_bar = pd.DataFrame(bar_rows)
-    if total_vehicles > 0:
-        c_bar = (
-            alt.Chart(df_bar)
-            .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
-            .encode(
-                x=alt.X("Kelas:N", title="Kelas Kendaraan", axis=alt.Axis(labelAngle=0)),
-                xOffset="Arah:N",
-                y=alt.Y("Jumlah:Q", title="Volume (Unit)"),
-                color=alt.Color(
-                    "Arah:N",
-                    scale=alt.Scale(domain=["IN", "OUT"], range=["#38bdf8", "#818cf8"]),
-                    legend=alt.Legend(orient="top"),
-                ),
-                tooltip=["Kelas", "Arah", "Jumlah"],
+        df_bar = pd.DataFrame(bar_rows)
+        if total_vehicles > 0:
+            c_bar = (
+                alt.Chart(df_bar)
+                .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
+                .encode(
+                    x=alt.X("Kelas:N", title="Kelas Kendaraan", axis=alt.Axis(labelAngle=0)),
+                    xOffset="Arah:N",
+                    y=alt.Y("Jumlah:Q", title="Volume (Unit)"),
+                    color=alt.Color(
+                        "Arah:N",
+                        scale=alt.Scale(domain=["IN", "OUT"], range=["#38bdf8", "#818cf8"]),
+                        legend=alt.Legend(orient="top"),
+                    ),
+                    tooltip=["Kelas", "Arah", "Jumlah"],
+                )
+                .properties(height=185)
             )
-            .properties(height=185)
-        )
-        st.altair_chart(style_dark_chart(c_bar), width="stretch", theme=None)
+            st.altair_chart(style_dark_chart(c_bar), width="stretch", theme=None)
+        else:
+            st.caption("Menunggu kendaraan melintasi garis pada detik awal...")
 
-    st.markdown(f"##### ⏱️ Log Perpotongan Garis (s/d 00:{current_sec:02d})")
-    if recent_events:
-        df_ev = pd.DataFrame(recent_events)[["time", "track_id", "class", "direction", "co2_grams"]]
-        df_ev.columns = ["Detik Video", "Track ID", "Kelas", "Arah", "CO₂ (g)"]
-        render_dark_table(df_ev, max_height=205)
-    else:
-        st.caption("Belum ada kendaraan yang melintasi garis hitung hingga detik ini.")
+        st.markdown(f"##### ⏱️ Log Perpotongan Garis (s/d 00:{sec:02d})")
+        if recent_events:
+            df_ev = pd.DataFrame(recent_events)[["time", "track_id", "class", "direction", "co2_grams"]]
+            df_ev.columns = ["Detik Video", "Track ID", "Kelas", "Arah", "CO₂ (g)"]
+            render_dark_table(df_ev, max_height=205)
+        else:
+            st.caption("Belum ada kendaraan yang melintasi garis hitung hingga detik ini.")
 
-# ==========================================
-# PANEL 4: REAL-TIME PER-SECOND EMISSION & TRAFFIC TREND
-# ==========================================
-st.markdown("<hr style='border-color:rgba(255,255,255,0.08); margin:1.3rem 0;'>", unsafe_allow_html=True)
-st.markdown(
-    f"""
-<div class='section-header'>
-    <span>📈 4. Panel Tren Real-Time Per Detik Video (00:00 – 00:{current_sec:02d}) &mdash; Fluktuasi Karbon & Batas Aman/Bahaya</span>
-</div>
-""",
-    unsafe_allow_html=True,
-)
-
-if not df_visible.empty:
-    # Statistik Zona Emisi dari detik yang telah terlewati
-    n_good = int((df_visible["emission_status"] == "BAIK").sum())
-    n_warn = int((df_visible["emission_status"] == "WASPADA").sum())
-    n_danger = int((df_visible["emission_status"] == "BAHAYA").sum())
-    total_obs_secs = len(df_visible)
-    peak_rate_row = df_visible.loc[df_visible["active_co2_rate_gs"].idxmax()]
-    min_rate_row = df_visible.loc[df_visible["active_co2_rate_gs"].idxmin()]
-
-    z1, z2, z3, z4 = st.columns(4)
-    z1.markdown(
-        f"<div class='metric-badge badge-green' style='width:100%;text-align:center;'>🟢 Zona Baik (≤ {good_threshold_gs:.0f} g/s): {n_good} dtk ({n_good/total_obs_secs*100:.0f}%)</div>",
-        unsafe_allow_html=True,
-    )
-    z2.markdown(
-        f"<div class='metric-badge badge-amber' style='width:100%;text-align:center;'>🟡 Zona Waspada ({good_threshold_gs:.0f}–{danger_threshold_gs:.0f} g/s): {n_warn} dtk ({n_warn/total_obs_secs*100:.0f}%)</div>",
-        unsafe_allow_html=True,
-    )
-    z3.markdown(
-        f"<div class='metric-badge badge-red' style='width:100%;text-align:center;'>🔴 Zona Bahaya (≥ {danger_threshold_gs:.0f} g/s): {n_danger} dtk ({n_danger/total_obs_secs*100:.0f}%)</div>",
-        unsafe_allow_html=True,
-    )
-    z4.markdown(
-        f"<div class='metric-badge badge-purple' style='width:100%;text-align:center;'>🔺 Puncak: {peak_rate_row['active_co2_rate_gs']:.1f} g/s @ {peak_rate_row['time_label']}</div>",
-        unsafe_allow_html=True,
-    )
-
-    st.write("")
-
-    # ---- CHART A (UTAMA): Fluktuasi Laju Emisi CO2 Real-Time (g/detik) + Garis Batas Baik & Batas Bahaya ----
-    st.markdown(
-        "<p style='font-size:0.9rem; font-weight:600; color:#e2e8f0; margin-bottom:0.2rem;'>"
-        "🌿 Kurva Fluktuasi Jejak Karbon Real-Time Per Detik Video (gram CO₂/detik) + Ambang Batas"
-        "</p>",
-        unsafe_allow_html=True,
-    )
-
-    max_y_val = max(
-        float(df_visible["active_co2_rate_gs"].max()) * 1.15,
-        float(danger_threshold_gs) * 1.18,
-    )
-    x_domain = [0, max(1, max_video_sec)]
-
-    base_rate = alt.Chart(df_visible).encode(
-        x=alt.X(
-            "second:Q",
-            title="Waktu Video (detik ke-)",
-            scale=alt.Scale(domain=x_domain),
-            axis=alt.Axis(labelAngle=0),
-        ),
-        y=alt.Y(
-            "active_co2_rate_gs:Q",
-            title="Laju Emisi (g CO₂/detik)",
-            scale=alt.Scale(domain=[0, max_y_val]),
-        ),
-    )
-
-    area_rate = base_rate.mark_area(
-        line={"color": "#38bdf8", "strokeWidth": 2.5},
-        color=alt.Gradient(
-            gradient="linear",
-            stops=[
-                alt.GradientStop(color="rgba(56, 189, 248, 0.32)", offset=0),
-                alt.GradientStop(color="rgba(56, 189, 248, 0.02)", offset=1),
-            ],
-            x1=1,
-            x2=1,
-            y1=1,
-            y2=0,
-        ),
-        interpolate="monotone",
-    )
-
-    points_status = base_rate.mark_circle(size=55, opacity=0.95).encode(
-        color=alt.Color(
-            "emission_status:N",
-            scale=alt.Scale(
-                domain=["BAIK", "WASPADA", "BAHAYA"],
-                range=["#34d399", "#fbbf24", "#f87171"],
-            ),
-            legend=alt.Legend(title="Status Emisi", orient="top"),
-        ),
-        tooltip=[
-            alt.Tooltip("time_label:N", title="Waktu Video"),
-            alt.Tooltip("active_co2_rate_gs:Q", title="Laju Emisi (g/s)", format=".1f"),
-            alt.Tooltip("emission_status:N", title="Status Ambang"),
-            alt.Tooltip("active_car:Q", title="Mobil Aktif", format=".1f"),
-            alt.Tooltip("active_bus:Q", title="Bus Aktif", format=".1f"),
-            alt.Tooltip("active_truck:Q", title="Truk Aktif", format=".1f"),
-            alt.Tooltip("crossing_co2_g:Q", title="Emisi Crossing Detik Ini (g)"),
-        ],
-    )
-
-    df_thresh_good = pd.DataFrame([{"y": good_threshold_gs, "label": f"Batas Baik ({good_threshold_gs:.0f} g/s)"}])
-    df_thresh_danger = pd.DataFrame([{"y": danger_threshold_gs, "label": f"Batas Bahaya ({danger_threshold_gs:.0f} g/s)"}])
-
-    rule_good = (
-        alt.Chart(df_thresh_good)
-        .mark_rule(color="#34d399", strokeWidth=2, strokeDash=[6, 4])
-        .encode(y="y:Q", tooltip=[alt.Tooltip("label:N", title="Parameter")])
-    )
-    text_good = (
-        alt.Chart(df_thresh_good)
-        .mark_text(align="left", dx=6, dy=12, color="#34d399", fontSize=11, fontWeight="bold")
-        .encode(x=alt.value(5), y="y:Q", text="label:N")
-    )
-
-    rule_danger = (
-        alt.Chart(df_thresh_danger)
-        .mark_rule(color="#f87171", strokeWidth=2, strokeDash=[6, 4])
-        .encode(y="y:Q", tooltip=[alt.Tooltip("label:N", title="Parameter")])
-    )
-    text_danger = (
-        alt.Chart(df_thresh_danger)
-        .mark_text(align="left", dx=6, dy=-7, color="#f87171", fontSize=11, fontWeight="bold")
-        .encode(x=alt.value(5), y="y:Q", text="label:N")
-    )
-
-    chart_main_co2 = (area_rate + points_status + rule_good + text_good + rule_danger + text_danger).properties(
-        height=290
-    )
-    st.altair_chart(style_dark_chart(chart_main_co2), width="stretch", theme=None)
-    st.caption(
-        f"📉 **Terendah:** `{min_rate_row['active_co2_rate_gs']:.1f} g/s` pada `{min_rate_row['time_label']}` | "
-        f"📈 **Tertinggi:** `{peak_rate_row['active_co2_rate_gs']:.1f} g/s` pada `{peak_rate_row['time_label']}` | "
-        f"⚖️ **Rata-rata s/d 00:{current_sec:02d}:** `{df_visible['active_co2_rate_gs'].mean():.1f} g/s`"
-    )
-
-    st.write("")
-
-    # ---- BARIS CHART SEKUNDER: 3 KOLOM ANALITIK REAL-TIME ----
-    tc1, tc2, tc3 = st.columns(3)
-
-    with tc1:
+    with slot_panel4.container():
+        st.markdown("<hr style='border-color:rgba(255,255,255,0.08); margin:1.3rem 0;'>", unsafe_allow_html=True)
         st.markdown(
-            "<p style='text-align:center;font-size:0.84rem;color:#94a3b8;'>🚗 Kepadatan Kendaraan Aktif per Kelas (Tiap Detik)</p>",
+            f"""
+        <div class='section-header'>
+            <span>📈 4. Panel Tren Real-Time Per Detik Video (00:00 – 00:{sec:02d}) &mdash; Fluktuasi Karbon & Batas Aman/Bahaya</span>
+        </div>
+        """,
             unsafe_allow_html=True,
         )
-        df_active_melt = df_visible[["second", "active_car", "active_bus", "active_truck"]].melt(
-            "second", var_name="Kelas", value_name="Rata2 Aktif"
-        )
-        df_active_melt["Kelas"] = df_active_melt["Kelas"].replace(
-            {"active_car": "Car", "active_bus": "Bus", "active_truck": "Truck"}
-        )
-        c_active = (
-            alt.Chart(df_active_melt)
-            .mark_line(strokeWidth=2.2, interpolate="monotone")
-            .encode(
-                x=alt.X("second:Q", title="Detik Video", scale=alt.Scale(domain=x_domain)),
-                y=alt.Y("Rata2 Aktif:Q", title="Kendaraan di Jalan"),
-                color=alt.Color(
-                    "Kelas:N",
-                    scale=alt.Scale(domain=["Car", "Bus", "Truck"], range=["#38bdf8", "#c084fc", "#f59e0b"]),
-                    legend=alt.Legend(orient="bottom"),
-                ),
-                tooltip=["second:Q", "Kelas:N", alt.Tooltip("Rata2 Aktif:Q", format=".1f")],
-            )
-            .properties(height=220)
-        )
-        st.altair_chart(style_dark_chart(c_active), width="stretch", theme=None)
 
-    with tc2:
-        st.markdown(
-            "<p style='text-align:center;font-size:0.84rem;color:#94a3b8;'>⚡ Lonjakan Emisi Crossing Garis per Detik (gram)</p>",
-            unsafe_allow_html=True,
-        )
-        c_cross = (
-            alt.Chart(df_visible)
-            .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3, color="#f59e0b")
-            .encode(
-                x=alt.X("second:Q", title="Detik Video", scale=alt.Scale(domain=x_domain)),
-                y=alt.Y("crossing_co2_g:Q", title="CO₂ Crossing (g)"),
-                tooltip=[
-                    alt.Tooltip("time_label:N", title="Waktu"),
-                    alt.Tooltip("crossing_total:Q", title="Kendaraan Melintas"),
-                    alt.Tooltip("crossing_co2_g:Q", title="Emisi Crossing (g)"),
-                ],
-            )
-            .properties(height=220)
-        )
-        st.altair_chart(style_dark_chart(c_cross), width="stretch", theme=None)
+        if not df_visible.empty:
+            n_good = int((df_visible["emission_status"] == "BAIK").sum())
+            n_warn = int((df_visible["emission_status"] == "WASPADA").sum())
+            n_danger = int((df_visible["emission_status"] == "BAHAYA").sum())
+            total_obs_secs = len(df_visible)
+            peak_rate_row = df_visible.loc[df_visible["active_co2_rate_gs"].idxmax()]
+            min_rate_row = df_visible.loc[df_visible["active_co2_rate_gs"].idxmin()]
 
-    with tc3:
-        st.markdown(
-            "<p style='text-align:center;font-size:0.84rem;color:#94a3b8;'>📈 Akumulasi Total Emisi CO₂ Sesi (kg)</p>",
-            unsafe_allow_html=True,
-        )
-        c_cum = (
-            alt.Chart(df_visible)
-            .mark_area(
-                line={"color": "#34d399", "strokeWidth": 2.4},
+            z1, z2, z3, z4 = st.columns(4)
+            z1.markdown(
+                f"<div class='metric-badge badge-green' style='width:100%;text-align:center;'>🟢 Zona Baik (≤ {good_threshold_gs:.0f} g/s): {n_good} dtk ({n_good/total_obs_secs*100:.0f}%)</div>",
+                unsafe_allow_html=True,
+            )
+            z2.markdown(
+                f"<div class='metric-badge badge-amber' style='width:100%;text-align:center;'>🟡 Zona Waspada ({good_threshold_gs:.0f}–{danger_threshold_gs:.0f} g/s): {n_warn} dtk ({n_warn/total_obs_secs*100:.0f}%)</div>",
+                unsafe_allow_html=True,
+            )
+            z3.markdown(
+                f"<div class='metric-badge badge-red' style='width:100%;text-align:center;'>🔴 Zona Bahaya (≥ {danger_threshold_gs:.0f} g/s): {n_danger} dtk ({n_danger/total_obs_secs*100:.0f}%)</div>",
+                unsafe_allow_html=True,
+            )
+            z4.markdown(
+                f"<div class='metric-badge badge-purple' style='width:100%;text-align:center;'>🔺 Puncak: {peak_rate_row['active_co2_rate_gs']:.1f} g/s @ {peak_rate_row['time_label']}</div>",
+                unsafe_allow_html=True,
+            )
+
+            st.write("")
+            st.markdown(
+                "<p style='font-size:0.9rem; font-weight:600; color:#e2e8f0; margin-bottom:0.2rem;'>"
+                "🌿 Kurva Fluktuasi Jejak Karbon Real-Time Per Detik Video (gram CO₂/detik) + Ambang Batas"
+                "</p>",
+                unsafe_allow_html=True,
+            )
+
+            max_y_val = max(
+                float(df_visible["active_co2_rate_gs"].max()) * 1.15,
+                float(danger_threshold_gs) * 1.18,
+            )
+            x_domain = [0, max(1, max_video_sec)]
+
+            base_rate = alt.Chart(df_visible).encode(
+                x=alt.X("second:Q", title="Waktu Video (detik ke-)", scale=alt.Scale(domain=x_domain), axis=alt.Axis(labelAngle=0)),
+                y=alt.Y("active_co2_rate_gs:Q", title="Laju Emisi (g CO₂/detik)", scale=alt.Scale(domain=[0, max_y_val])),
+            )
+            area_rate = base_rate.mark_area(
+                line={"color": "#38bdf8", "strokeWidth": 2.5},
                 color=alt.Gradient(
                     gradient="linear",
                     stops=[
-                        alt.GradientStop(color="rgba(52,211,153,0.35)", offset=0),
-                        alt.GradientStop(color="rgba(52,211,153,0.02)", offset=1),
+                        alt.GradientStop(color="rgba(56, 189, 248, 0.32)", offset=0),
+                        alt.GradientStop(color="rgba(56, 189, 248, 0.02)", offset=1),
                     ],
-                    x1=1,
-                    x2=1,
-                    y1=1,
-                    y2=0,
+                    x1=1, x2=1, y1=1, y2=0,
                 ),
                 interpolate="monotone",
             )
-            .encode(
-                x=alt.X("second:Q", title="Detik Video", scale=alt.Scale(domain=x_domain)),
-                y=alt.Y("cum_co2_kg:Q", title="Akumulasi CO₂ (kg)"),
+            points_status = base_rate.mark_circle(size=55, opacity=0.95).encode(
+                color=alt.Color(
+                    "emission_status:N",
+                    scale=alt.Scale(domain=["BAIK", "WASPADA", "BAHAYA"], range=["#34d399", "#fbbf24", "#f87171"]),
+                    legend=alt.Legend(title="Status Emisi", orient="top"),
+                ),
                 tooltip=[
-                    alt.Tooltip("time_label:N", title="Waktu"),
-                    alt.Tooltip("cum_vehicles:Q", title="Total Kendaraan"),
-                    alt.Tooltip("cum_co2_kg:Q", title="Akumulasi (kg)", format=".3f"),
+                    alt.Tooltip("time_label:N", title="Waktu Video"),
+                    alt.Tooltip("active_co2_rate_gs:Q", title="Laju Emisi (g/s)", format=".1f"),
+                    alt.Tooltip("emission_status:N", title="Status Ambang"),
+                    alt.Tooltip("active_car:Q", title="Mobil Aktif", format=".1f"),
+                    alt.Tooltip("active_bus:Q", title="Bus Aktif", format=".1f"),
+                    alt.Tooltip("active_truck:Q", title="Truk Aktif", format=".1f"),
+                    alt.Tooltip("crossing_co2_g:Q", title="Emisi Crossing Detik Ini (g)"),
                 ],
             )
-            .properties(height=220)
-        )
-        st.altair_chart(style_dark_chart(c_cum), width="stretch", theme=None)
-else:
-    st.info("📊 Data tren dalam kondisi Reset (0). Tekan **▶ Live** atau **⏩ Penuh** di sidebar untuk menampilkan analisis per detik.")
+            df_thresh_good = pd.DataFrame([{"y": good_threshold_gs, "label": f"Batas Baik ({good_threshold_gs:.0f} g/s)"}])
+            df_thresh_danger = pd.DataFrame([{"y": danger_threshold_gs, "label": f"Batas Bahaya ({danger_threshold_gs:.0f} g/s)"}])
+            rule_good = alt.Chart(df_thresh_good).mark_rule(color="#34d399", strokeWidth=2, strokeDash=[6, 4]).encode(
+                y="y:Q", tooltip=[alt.Tooltip("label:N", title="Parameter")]
+            )
+            text_good = alt.Chart(df_thresh_good).mark_text(align="left", dx=6, dy=12, color="#34d399", fontSize=11, fontWeight="bold").encode(
+                x=alt.value(5), y="y:Q", text="label:N"
+            )
+            rule_danger = alt.Chart(df_thresh_danger).mark_rule(color="#f87171", strokeWidth=2, strokeDash=[6, 4]).encode(
+                y="y:Q", tooltip=[alt.Tooltip("label:N", title="Parameter")]
+            )
+            text_danger = alt.Chart(df_thresh_danger).mark_text(align="left", dx=6, dy=-7, color="#f87171", fontSize=11, fontWeight="bold").encode(
+                x=alt.value(5), y="y:Q", text="label:N"
+            )
+            chart_main_co2 = (area_rate + points_status + rule_good + text_good + rule_danger + text_danger).properties(height=290)
+            st.altair_chart(style_dark_chart(chart_main_co2), width="stretch", theme=None)
+            st.caption(
+                f"📉 **Terendah:** `{min_rate_row['active_co2_rate_gs']:.1f} g/s` pada `{min_rate_row['time_label']}` | "
+                f"📈 **Tertinggi:** `{peak_rate_row['active_co2_rate_gs']:.1f} g/s` pada `{peak_rate_row['time_label']}` | "
+                f"⚖️ **Rata-rata s/d 00:{sec:02d}:** `{df_visible['active_co2_rate_gs'].mean():.1f} g/s`"
+            )
+            st.write("")
+
+            tc1, tc2, tc3 = st.columns(3)
+            with tc1:
+                st.markdown(
+                    "<p style='text-align:center;font-size:0.84rem;color:#94a3b8;'>🚗 Kepadatan Kendaraan Aktif per Kelas (Tiap Detik)</p>",
+                    unsafe_allow_html=True,
+                )
+                df_active_melt = df_visible[["second", "active_car", "active_bus", "active_truck"]].melt(
+                    "second", var_name="Kelas", value_name="Rata2 Aktif"
+                )
+                df_active_melt["Kelas"] = df_active_melt["Kelas"].replace(
+                    {"active_car": "Car", "active_bus": "Bus", "active_truck": "Truck"}
+                )
+                c_active = (
+                    alt.Chart(df_active_melt)
+                    .mark_line(strokeWidth=2.2, interpolate="monotone")
+                    .encode(
+                        x=alt.X("second:Q", title="Detik Video", scale=alt.Scale(domain=x_domain)),
+                        y=alt.Y("Rata2 Aktif:Q", title="Kendaraan di Jalan"),
+                        color=alt.Color(
+                            "Kelas:N",
+                            scale=alt.Scale(domain=["Car", "Bus", "Truck"], range=["#38bdf8", "#c084fc", "#f59e0b"]),
+                            legend=alt.Legend(orient="bottom"),
+                        ),
+                        tooltip=["second:Q", "Kelas:N", alt.Tooltip("Rata2 Aktif:Q", format=".1f")],
+                    )
+                    .properties(height=220)
+                )
+                st.altair_chart(style_dark_chart(c_active), width="stretch", theme=None)
+
+            with tc2:
+                st.markdown(
+                    "<p style='text-align:center;font-size:0.84rem;color:#94a3b8;'>⚡ Lonjakan Emisi Crossing Garis per Detik (gram)</p>",
+                    unsafe_allow_html=True,
+                )
+                c_cross = (
+                    alt.Chart(df_visible)
+                    .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3, color="#f59e0b")
+                    .encode(
+                        x=alt.X("second:Q", title="Detik Video", scale=alt.Scale(domain=x_domain)),
+                        y=alt.Y("crossing_co2_g:Q", title="CO₂ Crossing (g)"),
+                        tooltip=[
+                            alt.Tooltip("time_label:N", title="Waktu"),
+                            alt.Tooltip("crossing_total:Q", title="Kendaraan Melintas"),
+                            alt.Tooltip("crossing_co2_g:Q", title="Emisi Crossing (g)"),
+                        ],
+                    )
+                    .properties(height=220)
+                )
+                st.altair_chart(style_dark_chart(c_cross), width="stretch", theme=None)
+
+            with tc3:
+                st.markdown(
+                    "<p style='text-align:center;font-size:0.84rem;color:#94a3b8;'>📈 Akumulasi Total Emisi CO₂ Sesi (kg)</p>",
+                    unsafe_allow_html=True,
+                )
+                c_cum = (
+                    alt.Chart(df_visible)
+                    .mark_area(
+                        line={"color": "#34d399", "strokeWidth": 2.4},
+                        color=alt.Gradient(
+                            gradient="linear",
+                            stops=[
+                                alt.GradientStop(color="rgba(52,211,153,0.35)", offset=0),
+                                alt.GradientStop(color="rgba(52,211,153,0.02)", offset=1),
+                            ],
+                            x1=1, x2=1, y1=1, y2=0,
+                        ),
+                        interpolate="monotone",
+                    )
+                    .encode(
+                        x=alt.X("second:Q", title="Detik Video", scale=alt.Scale(domain=x_domain)),
+                        y=alt.Y("cum_co2_kg:Q", title="Akumulasi CO₂ (kg)"),
+                        tooltip=[
+                            alt.Tooltip("time_label:N", title="Waktu"),
+                            alt.Tooltip("cum_vehicles:Q", title="Total Kendaraan"),
+                            alt.Tooltip("cum_co2_kg:Q", title="Akumulasi (kg)", format=".3f"),
+                        ],
+                    )
+                    .properties(height=220)
+                )
+                st.altair_chart(style_dark_chart(c_cum), width="stretch", theme=None)
+        else:
+            st.info("📊 Data tren dalam kondisi Reset (0). Tekan **▶ Live Sync** atau **⏩ Penuh** untuk menampilkan analisis per detik.")
 
 # ==========================================
 # PANEL 5: PENJELASAN SUMBER ANGKA & PARAMETER AMBANG BATAS EMISI
@@ -1220,14 +1228,79 @@ with st.expander("📖 Sumber Angka Perhitungan Emisi CO₂ & Dasar Penentuan Ba
         )
 
 # ==========================================
-# AUTO-ADVANCE PLAYHEAD FOR LIVE STREAM MODE
+# LIVE FRAGMENT: AUTO-ADVANCE & SYNC VIDEO + PANELS
 # ==========================================
-if st.session_state.engine_status == "RUNNING" and not is_camera_failed and not df_full.empty:
-    time.sleep(1.0)
-    if st.session_state.playhead_sec < max_video_sec:
-        st.session_state.playhead_sec += 1
-    elif loop_playback:
-        st.session_state.playhead_sec = 0
-    else:
-        st.session_state.engine_status = "COMPLETED"
-    st.rerun()
+should_auto_tick = (
+    st.session_state.engine_status == "RUNNING"
+    and not is_camera_failed
+    and not df_full.empty
+)
+
+
+@st.fragment(run_every=1.0 if should_auto_tick else None)
+def sync_live_telemetry() -> None:
+    """Memajukan playhead real-time tiap detik dan memperbarui seluruh panel tanpa mereset video."""
+    if should_auto_tick:
+        elapsed_sec = int(st.session_state.live_anchor_sec) + int(time.time() - st.session_state.live_anchor_ts)
+        if elapsed_sec > max_video_sec:
+            if loop_playback:
+                st.session_state.live_anchor_ts = time.time()
+                st.session_state.live_anchor_sec = 0
+                elapsed_sec = 0
+                st.session_state.video_seek_nonce += 1
+            else:
+                elapsed_sec = max_video_sec
+                st.session_state.engine_status = "COMPLETED"
+                st.session_state.playhead_sec = max_video_sec
+                st.session_state.video_seek_nonce += 1
+                st.rerun()
+        st.session_state.playhead_sec = elapsed_sec
+
+    curr_s = min(int(st.session_state.playhead_sec), max_video_sec)
+    render_all_live_panels(curr_s)
+
+    if st.session_state.get("_applied_js_nonce") != st.session_state.video_seek_nonce:
+        st.session_state._applied_js_nonce = st.session_state.video_seek_nonce
+        is_running_js = "true" if st.session_state.engine_status == "RUNNING" else "false"
+        nonce_val = int(st.session_state.video_seek_nonce)
+        with slot_js_sync.container():
+            components.html(
+                f"""
+                <script>
+                (function() {{
+                    const target = {curr_s};
+                    const shouldPlay = {is_running_js};
+                    const nonce = {nonce_val};
+                    if (window.parent.__aeroNonce === nonce) return;
+                    window.parent.__aeroNonce = nonce;
+                    function syncVideo(tries) {{
+                        try {{
+                            const v = window.parent.document.querySelector('video');
+                            if (!v) {{
+                                if (tries > 0) setTimeout(() => syncVideo(tries - 1), 250);
+                                return;
+                            }}
+                            const apply = () => {{
+                                if (Math.abs((v.currentTime || 0) - target) > 1.2 || !shouldPlay) {{
+                                    v.currentTime = target;
+                                }}
+                                if (shouldPlay) {{
+                                    v.muted = true;
+                                    v.play().catch(() => {{}});
+                                }} else {{
+                                    v.pause();
+                                }}
+                            }};
+                            if (v.readyState >= 1) apply();
+                            else v.addEventListener('loadedmetadata', apply, {{ once: true }});
+                        }} catch (e) {{}}
+                    }}
+                    syncVideo(12);
+                }})();
+                </script>
+                """,
+                height=0,
+            )
+
+
+sync_live_telemetry()
