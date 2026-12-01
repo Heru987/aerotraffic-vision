@@ -153,14 +153,47 @@ st.markdown(
         color: #f8fafc !important;
         border: 1px solid rgba(148, 163, 184, 0.3) !important;
     }
-    [data-testid="stAlert"] {
-        background-color: rgba(17, 24, 39, 0.92) !important;
-        color: #f1f5f9 !important;
-        border: 1px solid rgba(248, 113, 113, 0.4) !important;
+    [data-testid="stAlert"],
+    [data-testid="stAlert"] > div,
+    [data-testid="stAlertContainer"],
+    div[role="alert"] {
+        background-color: rgba(30, 15, 24, 0.94) !important;
+        color: #f8fafc !important;
+        border: 1px solid rgba(248, 113, 113, 0.45) !important;
         border-radius: 12px !important;
     }
-    [data-testid="stAlert"] p, [data-testid="stAlert"] strong {
+    [data-testid="stAlert"] p, [data-testid="stAlert"] strong,
+    div[role="alert"] p, div[role="alert"] strong {
         color: #f8fafc !important;
+    }
+    .aero-alert {
+        padding: 0.85rem 1.1rem;
+        border-radius: 12px;
+        font-size: 0.9rem;
+        line-height: 1.45;
+        margin-bottom: 0.85rem;
+        color: #f8fafc;
+    }
+    .aero-alert-danger {
+        background: rgba(127, 29, 29, 0.42);
+        border: 1px solid rgba(248, 113, 113, 0.55);
+        color: #fecaca;
+    }
+    .aero-alert-warn {
+        background: rgba(120, 53, 15, 0.42);
+        border: 1px solid rgba(251, 191, 36, 0.5);
+        color: #fef3c7;
+    }
+    .aero-alert-info {
+        background: rgba(15, 35, 66, 0.65);
+        border: 1px solid rgba(56, 189, 248, 0.45);
+        color: #e0f2fe;
+    }
+    .aero-alert code {
+        background: rgba(15, 23, 42, 0.65);
+        color: #f8fafc;
+        padding: 0.1rem 0.35rem;
+        border-radius: 5px;
     }
     [data-testid="stExpander"] {
         background-color: rgba(15, 23, 42, 0.85) !important;
@@ -304,6 +337,16 @@ def style_dark_chart(chart: alt.Chart) -> alt.Chart:
         .configure_legend(labelColor="#e2e8f0", titleColor="#f8fafc")
         .configure_view(strokeWidth=0, fill="#0d1527")
     )
+
+
+def render_dark_alert(kind: str, message_html: str) -> None:
+    """Merender banner peringatan bertema gelap yang selalu kontras meski Cloud memakai Light Theme."""
+    cls = {
+        "danger": "aero-alert aero-alert-danger",
+        "warn": "aero-alert aero-alert-warn",
+        "info": "aero-alert aero-alert-info",
+    }.get(kind, "aero-alert aero-alert-info")
+    st.markdown(f"<div class='{cls}'>{message_html}</div>", unsafe_allow_html=True)
 
 
 def render_dark_table(df: pd.DataFrame, max_height: int | None = None) -> None:
@@ -699,7 +742,7 @@ with col_video:
             "**Legenda:** [Hijau = Terhitung] [Biru = Car] [Ungu = Bus] [Oranye = Truck] [Titik Merah = Bottom-Center]"
         )
     else:
-        st.info("Kamera terputus atau berkas video tidak tersedia.")
+        render_dark_alert("info", "📷 Kamera terputus atau berkas video tidak tersedia.")
 
     with st.expander("🔍 Dokumentasi Failure & Success Case (Evaluasi Detil)", expanded=False):
         st.markdown(
@@ -829,14 +872,22 @@ def render_all_live_panels(sec: int) -> None:
 
         st.write("")
         if is_camera_failed:
-            st.error(
-                "⚠️ **Peringatan Sistem (Handling a Failed Source):** Aliran RTSP kamera terputus! AI Worker menghentikan pembacaan secara aman tanpa menyebabkan dashboard macet (*Graceful Degradation*)."
+            render_dark_alert(
+                "danger",
+                "⚠️ <b>Peringatan Sistem (Handling a Failed Source):</b> Aliran RTSP kamera terputus! "
+                "AI Worker menghentikan pembacaan secara aman tanpa menyebabkan dashboard macet (<i>Graceful Degradation</i>).",
             )
         elif st.session_state.engine_status == "PAUSED":
-            st.warning(f"⏸️ **Sistem Dijeda (Paused):** Playhead dikunci pada detik `00:{sec:02d}`.")
+            render_dark_alert(
+                "warn",
+                f"⏸️ <b>Sistem Dijeda (Paused):</b> Playhead dikunci pada detik <code>00:{sec:02d}</code>.",
+            )
         elif not is_camera_failed and curr_status == "BAHAYA" and not st.session_state.manual_reset:
-            st.error(
-                f"🚨 **PERINGATAN EMISI BAHAYA (Detik 00:{sec:02d}):** Laju jejak karbon mencapai **{curr_rate_gs:.1f} g CO₂/detik**, melewati ambang batas bahaya (`≥ {danger_threshold_gs:.0f} g/detik`) akibat lonjakan kepadatan kendaraan / armada berat!"
+            render_dark_alert(
+                "danger",
+                f"🚨 <b>PERINGATAN EMISI BAHAYA (Detik 00:{sec:02d}):</b> Laju jejak karbon mencapai "
+                f"<b>{curr_rate_gs:.1f} g CO₂/detik</b>, melewati ambang batas bahaya (<code>≥ {danger_threshold_gs:.0f} g/detik</code>) "
+                "akibat lonjakan kepadatan kendaraan / armada berat!",
             )
 
         kpi1, kpi2, kpi3, kpi4 = st.columns(4)
@@ -1150,7 +1201,10 @@ def render_all_live_panels(sec: int) -> None:
                 )
                 st.altair_chart(style_dark_chart(c_cum), width="stretch", theme=None)
         else:
-            st.info("📊 Data tren dalam kondisi Reset (0). Tekan **▶ Live Sync** atau **⏩ Penuh** untuk menampilkan analisis per detik.")
+            render_dark_alert(
+                "info",
+                "📊 Data tren dalam kondisi Reset (0). Tekan <b>▶ Live Sync</b> atau <b>⏩ Penuh</b> untuk menampilkan analisis per detik.",
+            )
 
 # ==========================================
 # PANEL 5: PENJELASAN SUMBER ANGKA & PARAMETER AMBANG BATAS EMISI
