@@ -4,6 +4,7 @@
 #            Real-Time Per Detik Video dengan Parameter Sumber Emisi & Ambang Batas Baik/Bahaya.
 
 import os
+import html
 import json
 import time
 import tempfile
@@ -99,7 +100,111 @@ st.markdown(
     }
     section[data-testid="stSidebar"] {
         background-color: #0b0f19;
-        border-right: 1px solid rgba(255, 255, 255, 0.06);
+        border-right: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    /* Paksa widget, header, & teks tetap Dark Mode meski .streamlit/config.toml tidak terbaca di Cloud */
+    header[data-testid="stHeader"] {
+        background: rgba(7, 10, 18, 0.88) !important;
+        color: #e2e8f0 !important;
+    }
+    header[data-testid="stHeader"] * {
+        color: #cbd5e1 !important;
+    }
+    section[data-testid="stSidebar"] label,
+    section[data-testid="stSidebar"] p,
+    section[data-testid="stSidebar"] span,
+    section[data-testid="stSidebar"] div[data-testid="stMarkdownContainer"] {
+        color: #e2e8f0 !important;
+    }
+    [data-testid="stWidgetLabel"] label,
+    [data-testid="stWidgetLabel"] p {
+        color: #e2e8f0 !important;
+    }
+    .stSelectbox [data-baseweb="select"] > div {
+        background-color: #111827 !important;
+        color: #f8fafc !important;
+        border: 1px solid rgba(148, 163, 184, 0.28) !important;
+    }
+    .stSelectbox [data-baseweb="select"] span,
+    .stSelectbox [data-baseweb="select"] svg {
+        color: #f8fafc !important;
+        fill: #f8fafc !important;
+    }
+    .stButton > button {
+        background-color: #111827 !important;
+        color: #f8fafc !important;
+        border: 1px solid rgba(56, 189, 248, 0.28) !important;
+        border-radius: 10px !important;
+        font-weight: 600 !important;
+    }
+    .stButton > button:hover {
+        background-color: #1e293b !important;
+        border-color: #38bdf8 !important;
+        color: #38bdf8 !important;
+    }
+    [data-testid="stFileUploader"] section {
+        background-color: #111827 !important;
+        border: 1px dashed rgba(56, 189, 248, 0.35) !important;
+        color: #e2e8f0 !important;
+    }
+    [data-testid="stFileUploader"] button {
+        background-color: #1e293b !important;
+        color: #f8fafc !important;
+        border: 1px solid rgba(148, 163, 184, 0.3) !important;
+    }
+    [data-testid="stAlert"] {
+        background-color: rgba(17, 24, 39, 0.92) !important;
+        color: #f1f5f9 !important;
+        border: 1px solid rgba(248, 113, 113, 0.4) !important;
+        border-radius: 12px !important;
+    }
+    [data-testid="stAlert"] p, [data-testid="stAlert"] strong {
+        color: #f8fafc !important;
+    }
+    [data-testid="stExpander"] {
+        background-color: rgba(15, 23, 42, 0.85) !important;
+        border: 1px solid rgba(255, 255, 255, 0.1) !important;
+        border-radius: 12px !important;
+    }
+    [data-testid="stExpander"] summary,
+    [data-testid="stExpander"] summary p,
+    [data-testid="stExpander"] div[data-testid="stMarkdownContainer"] {
+        color: #e2e8f0 !important;
+    }
+    [data-testid="stCaptionContainer"], [data-testid="stCaptionContainer"] p {
+        color: #94a3b8 !important;
+    }
+    .dark-tbl-wrap {
+        width: 100%;
+        overflow-x: auto;
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 12px;
+        background: rgba(15, 23, 42, 0.86);
+        margin-bottom: 0.75rem;
+    }
+    .dark-tbl {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.82rem;
+        color: #e2e8f0;
+    }
+    .dark-tbl th {
+        background: rgba(30, 58, 138, 0.45);
+        color: #93c5fd;
+        font-weight: 700;
+        text-align: left;
+        padding: 0.5rem 0.6rem;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.12);
+        white-space: nowrap;
+    }
+    .dark-tbl td {
+        padding: 0.45rem 0.6rem;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        color: #f1f5f9;
+        white-space: nowrap;
+    }
+    .dark-tbl tr:nth-child(even) td {
+        background: rgba(255, 255, 255, 0.02);
     }
 </style>
 """,
@@ -176,6 +281,38 @@ def classify_rate(rate_gs: float, good_limit: float, danger_limit: float) -> str
     if rate_gs < danger_limit:
         return "WASPADA"
     return "BAHAYA"
+
+
+def style_dark_chart(chart: alt.Chart) -> alt.Chart:
+    """Memastikan chart Altair selalu bertema gelap meski Cloud tidak memuat .streamlit/config.toml."""
+    return (
+        chart.configure(background="#0d1527", padding={"left": 10, "right": 14, "top": 12, "bottom": 10})
+        .configure_axis(
+            labelColor="#cbd5e1",
+            titleColor="#94a3b8",
+            gridColor="rgba(148, 163, 184, 0.14)",
+            domainColor="#334155",
+            tickColor="#334155",
+        )
+        .configure_legend(labelColor="#e2e8f0", titleColor="#f8fafc")
+        .configure_view(strokeWidth=0, fill="#0d1527")
+    )
+
+
+def render_dark_table(df: pd.DataFrame, max_height: int | None = None) -> None:
+    """Merender tabel HTML bertema gelap agar responsif dan tidak terpotong atau berubah putih."""
+    ths = "".join(f"<th>{html.escape(str(col))}</th>" for col in df.columns)
+    rows_html = []
+    for _, row in df.iterrows():
+        tds = "".join(f"<td>{html.escape(str(val))}</td>" for val in row.values)
+        rows_html.append(f"<tr>{tds}</tr>")
+    wrap_style = f"max-height:{max_height}px; overflow-y:auto;" if max_height else ""
+    st.markdown(
+        f"<div class='dark-tbl-wrap' style='{wrap_style}'>"
+        f"<table class='dark-tbl'><thead><tr>{ths}</tr></thead>"
+        f"<tbody>{''.join(rows_html)}</tbody></table></div>",
+        unsafe_allow_html=True,
+    )
 
 
 def recompute_timeline_with_params(
@@ -260,11 +397,23 @@ with st.sidebar:
                     try:
                         from ai_worker import run_inference_worker
 
+                        active_y = int(st.session_state.get("cfg_line_y", 380))
+                        active_seg_km = float(st.session_state.get("cfg_segment_m", 100)) / 1000.0
+                        active_trav_s = float(st.session_state.get("cfg_traversal_sec", 5.0))
+                        active_weights = (
+                            "best_traffic_yolov8n.pt"
+                            if "best_traffic" in str(st.session_state.get("cfg_model", ""))
+                            else "yolov8n.pt"
+                        )
                         run_inference_worker(
                             video_source=in_path,
+                            model_weights=active_weights,
+                            line_coords=((50, active_y), (1380, active_y)),
                             output_state_file=out_state,
                             output_video_file=out_vid,
                             output_browser_video=out_browser,
+                            segment_km=active_seg_km,
+                            traversal_sec=active_trav_s,
                         )
                         st.session_state.custom_state = load_worker_state(out_state)
                         st.session_state.custom_video_path = (
@@ -280,6 +429,7 @@ with st.sidebar:
         "🧠 Arsitektur Model AI:",
         ["yolov8n.pt + ByteTrack (COCO Active)", "best_traffic_yolov8n.pt (Fine-Tuned Spec)"],
         index=0,
+        key="cfg_model",
     )
 
     line_y = st.slider(
@@ -288,6 +438,7 @@ with st.sidebar:
         max_value=600,
         value=380,
         step=10,
+        key="cfg_line_y",
         help="Koordinat vertikal garis penghitung pada frame observasi.",
     )
 
@@ -300,6 +451,7 @@ with st.sidebar:
         max_value=300,
         value=100,
         step=25,
+        key="cfg_segment_m",
         help="Panjang koridor jalan dalam pandangan kamera. Default 100 m = 0,1 km.",
     )
     traversal_sec = st.slider(
@@ -308,6 +460,7 @@ with st.sidebar:
         max_value=12.0,
         value=5.0,
         step=0.5,
+        key="cfg_traversal_sec",
         help="Waktu rata-rata kendaraan melintasi segmen jalan untuk menghitung laju emisi per detik (g/s).",
     )
     good_threshold_gs = st.slider(
@@ -646,7 +799,7 @@ st.write("")
 # ==========================================
 # MAIN CONTENT: PANEL VIDEO & PANEL SUMMARY
 # ==========================================
-col_video, col_summary = st.columns([1.15, 1.0])
+col_video, col_summary = st.columns([1.08, 1.07])
 
 # ----------------- PANEL 2: VIDEO -----------------
 with col_video:
@@ -676,9 +829,9 @@ with col_video:
     with st.expander("🔍 Dokumentasi Failure & Success Case (Evaluasi Detil)", expanded=False):
         st.markdown(
             """
-        - **Kasus Keberhasilan (Success Case):** Pada rentang **`00:16 – 00:22`**, mobil penumpang dan bus melintas berurutan di lajur berbeda (`Track ID #183`, `#158`, `#217`, `#230`). Sistem mempertahankan ID persisten, memetakan kelas Car/Bus/Truck secara tepat, dan membukukan hitungan 1× per perpotongan garis.
-        - **Kasus Kegagalan (Failure Case – Oklusi & ID Switch / Mis-klasifikasi Perspektif):** Pada jam padat sekitar **`00:40 – 00:45`** dan detik **`00:23`**, kendaraan di lajur berdekatan sempat saling menutupi (*occlusion*) oleh bus besar atau muncul deteksi ganda antara pikap/SUV dan truk pada sudut jauh sehingga memicu pergantian/pemecahan `Track ID`.
-        - **Rencana Perbaikan:** Menambahkan modul *Visual Re-Identification* (BoT-SORT / DeepOCSORT) serta melatih ulang bobot custom `best_traffic_yolov8n.pt` khusus sudut kamera tol/arteri lokal.
+        - **Kasus Keberhasilan (Success Case):** Pada detik **`00:08`** & **`00:16 – 00:22`**, mobil (`Track ID #19, #22, #37, #38, #43`), bus hijau (`#34`), dan truk (`#45`) terlacak stabil hingga melintasi `Y=380 px` serta dihitung tepat 1× tanpa terpengaruh objek non-kendaraan di luar `X=1380 px` (`#81`).
+        - **Kasus Kegagalan (Failure Case – Oklusi Bus & Ambiguitas Perspektif):** Pada jam padat **`00:40 – 00:44`**, bus kuning (`#62`) tertutup bodi bus hijau besar (`#84`) sehingga tidak tercatat crossing-nya (1 *false negative*); sementara MPV perak (`#105`) sempat terprediksi truk di kejauhan sebelum terkoreksi menjadi *car* saat melewati garis di **`00:42`**.
+        - **Rencana Perbaikan:** Menambahkan modul *Visual Re-Identification* (BoT-SORT / DeepOCSORT) serta melatih ulang bobot custom `best_traffic_yolov8n.pt` khusus sudut kamera lokal.
         """
         )
 
@@ -692,35 +845,35 @@ with col_summary:
     df_counts = pd.DataFrame(
         [
             {
-                "Kelas": "Car (Mobil)",
+                "Kelas": "Car",
                 "IN": car_in,
                 "OUT": car_out,
                 "Total": car_in + car_out,
-                "EF (g/km)": f"{DEFAULT_EF_PER_KM['car']:.0f}",
-                f"Faktor ({segment_m}m)": f"{active_factors['car']:.0f} g",
-                "CO₂ (g)": round((car_in + car_out) * active_factors["car"], 1),
+                "EF/km": f"{DEFAULT_EF_PER_KM['car']:.0f}",
+                f"Per {segment_m}m": f"{active_factors['car']:.0f} g",
+                "CO₂ (g)": f"{(car_in + car_out) * active_factors['car']:,.0f}",
             },
             {
                 "Kelas": "Bus",
                 "IN": bus_in,
                 "OUT": bus_out,
                 "Total": bus_in + bus_out,
-                "EF (g/km)": f"{DEFAULT_EF_PER_KM['bus']:.0f}",
-                f"Faktor ({segment_m}m)": f"{active_factors['bus']:.0f} g",
-                "CO₂ (g)": round((bus_in + bus_out) * active_factors["bus"], 1),
+                "EF/km": f"{DEFAULT_EF_PER_KM['bus']:.0f}",
+                f"Per {segment_m}m": f"{active_factors['bus']:.0f} g",
+                "CO₂ (g)": f"{(bus_in + bus_out) * active_factors['bus']:,.0f}",
             },
             {
-                "Kelas": "Truck (Truk)",
+                "Kelas": "Truck",
                 "IN": truck_in,
                 "OUT": truck_out,
                 "Total": truck_in + truck_out,
-                "EF (g/km)": f"{DEFAULT_EF_PER_KM['truck']:.0f}",
-                f"Faktor ({segment_m}m)": f"{active_factors['truck']:.0f} g",
-                "CO₂ (g)": round((truck_in + truck_out) * active_factors["truck"], 1),
+                "EF/km": f"{DEFAULT_EF_PER_KM['truck']:.0f}",
+                f"Per {segment_m}m": f"{active_factors['truck']:.0f} g",
+                "CO₂ (g)": f"{(truck_in + truck_out) * active_factors['truck']:,.0f}",
             },
         ]
     )
-    st.dataframe(df_counts, width="stretch", hide_index=True)
+    render_dark_table(df_counts)
 
     # Bar chart distribusi arah IN vs OUT untuk semua 3 kelas
     bar_rows = [
@@ -749,13 +902,13 @@ with col_summary:
             )
             .properties(height=185)
         )
-        st.altair_chart(c_bar, width="stretch")
+        st.altair_chart(style_dark_chart(c_bar), width="stretch", theme=None)
 
     st.markdown(f"##### ⏱️ Log Perpotongan Garis (s/d 00:{current_sec:02d})")
     if recent_events:
         df_ev = pd.DataFrame(recent_events)[["time", "track_id", "class", "direction", "co2_grams"]]
         df_ev.columns = ["Detik Video", "Track ID", "Kelas", "Arah", "CO₂ (g)"]
-        st.dataframe(df_ev, width="stretch", hide_index=True, height=195)
+        render_dark_table(df_ev, max_height=205)
     else:
         st.caption("Belum ada kendaraan yang melintasi garis hitung hingga detik ini.")
 
@@ -893,7 +1046,7 @@ if not df_visible.empty:
     chart_main_co2 = (area_rate + points_status + rule_good + text_good + rule_danger + text_danger).properties(
         height=290
     )
-    st.altair_chart(chart_main_co2, width="stretch")
+    st.altair_chart(style_dark_chart(chart_main_co2), width="stretch", theme=None)
     st.caption(
         f"📉 **Terendah:** `{min_rate_row['active_co2_rate_gs']:.1f} g/s` pada `{min_rate_row['time_label']}` | "
         f"📈 **Tertinggi:** `{peak_rate_row['active_co2_rate_gs']:.1f} g/s` pada `{peak_rate_row['time_label']}` | "
@@ -931,7 +1084,7 @@ if not df_visible.empty:
             )
             .properties(height=220)
         )
-        st.altair_chart(c_active, width="stretch")
+        st.altair_chart(style_dark_chart(c_active), width="stretch", theme=None)
 
     with tc2:
         st.markdown(
@@ -952,7 +1105,7 @@ if not df_visible.empty:
             )
             .properties(height=220)
         )
-        st.altair_chart(c_cross, width="stretch")
+        st.altair_chart(style_dark_chart(c_cross), width="stretch", theme=None)
 
     with tc3:
         st.markdown(
@@ -987,7 +1140,7 @@ if not df_visible.empty:
             )
             .properties(height=220)
         )
-        st.altair_chart(c_cum, width="stretch")
+        st.altair_chart(style_dark_chart(c_cum), width="stretch", theme=None)
 else:
     st.info("📊 Data tren dalam kondisi Reset (0). Tekan **▶ Live** atau **⏩ Penuh** di sidebar untuk menampilkan analisis per detik.")
 
@@ -1032,7 +1185,7 @@ with st.expander("📖 Sumber Angka Perhitungan Emisi CO₂ & Dasar Penentuan Ba
                 },
             ]
         )
-        st.dataframe(df_origin, width="stretch", hide_index=True)
+        render_dark_table(df_origin)
 
     with exp_c2:
         st.markdown(
@@ -1060,7 +1213,7 @@ with st.expander("📖 Sumber Angka Perhitungan Emisi CO₂ & Dasar Penentuan Ba
                 },
             ]
         )
-        st.dataframe(df_thresh_info, width="stretch", hide_index=True)
+        render_dark_table(df_thresh_info)
         st.caption(
             "🔬 **Catatan Transparansi Ilmiah:** Angka ini merupakan *estimasi berbasis visi komputer (proxy)* terhadap rata-rata armada berbahan bakar fosil, "
             "bukan hasil pengukuran sensor gas buang knalpot langsung, dan belum membedakan kendaraan listrik murni (EV)."
